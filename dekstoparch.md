@@ -1,4 +1,16 @@
 ## DEKSTOP ARCH
+###
+Setting wifi
+```
+
+systemctl enable --now iwd
+```
+```
+
+iwctl
+```
+
+### Download xorg
 
 ```
 

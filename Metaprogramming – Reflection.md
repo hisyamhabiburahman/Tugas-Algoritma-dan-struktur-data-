@@ -1,39 +1,50 @@
 # Refleksi (Reflection)
 
-Refleksi (*reflection*) membantu Anda menulis kode yang memeriksa strukturnya sendiri pada waktu kompilasi (*compile time*) dan melaporkan informasi tentang tipe. Hal ini memungkinkan Anda membangun fitur seperti validasi struktural, perbandingan otomatis, serialisasi, asersi yang lebih aman, dan pesan kesalahan yang lebih kaya tanpa melakukan *hardcode* detail untuk implementasi tipe tertentu.
-
 > **Peringatan**
 >
-> Refleksi di Mojo baru diperkenalkan dan saat ini belum lengkap. Beberapa kapabilitas refleksi masih terbatas, tidak stabil, atau belum sepenuhnya diekspos melalui antarmuka bahasa. Halaman ini menjelaskan arah fitur tersebut serta bagian-bagian yang tersedia saat ini.
->
-> Semua contoh mencerminkan kondisi bahasa pada saat halaman ini diterbitkan. Contoh-contoh tersebut dapat berubah seiring kematangan dukungan refleksi.
+> Fitur refleksi di Mojo baru saja diperkenalkan dan saat ini masih dalam tahap pengembangan (belum lengkap). Sejumlah kapabilitasnya masih terbatas, belum sepenuhnya stabil, atau belum terbuka seluruhnya melalui antarmuka bahasa. Seluruh contoh di halaman ini mengikuti kondisi bahasa saat dokumentasi diterbitkan dan berpotensi berubah seiring pematangan fitur.
 
-## Mengapa refleksi?
+## General
 
-Refleksi adalah salah satu fitur *compile-time* Mojo yang kuat. Fitur ini memungkinkan Anda memeriksa tipe, mengakses *field*, dan menghasilkan kode yang beradaptasi dengan bentuk suatu *struct*.
+Refleksi (*reflection*) memungkinkan Anda menulis kode yang dapat memeriksa strukturnya sendiri pada waktu kompilasi (*compile time*) serta mengambil informasi mengenai suatu tipe. Dengan kemampuan ini, Anda dapat membangun fitur seperti validasi struktural, perbandingan otomatis, serialisasi, asersi yang lebih aman, hingga pesan kesalahan yang lebih informatif tanpa perlu menulis detail secara *hardcode* untuk setiap tipe.
 
-Sebagai contoh, definisikan sebuah *struct*, jadikan ia memenuhi (*conform*) *trait* `Equatable`, dan operator `==` akan otomatis bekerja:
+### Mengapa Refleksi Penting?
+Refleksi merupakan salah satu kapabilitas *compile-time* Mojo yang sangat efisien. Anda cukup mendeklarasikan sebuah *struct* dan membuatnya memenuhi *trait* seperti `Equatable`, `Hashable`, atau `Writable`; Mojo otomatis memeriksa setiap *field* saat kompilasi dan membangkitkan kode perbandingan, *hashing*, maupun pencetakan tanpa *boilerplate* ataupun *operator overload*. Seluruh proses berlangsung saat kompilasi sehingga tidak menimbulkan biaya *runtime*.
 
-```mojo
-@fieldwise_init
-struct Sensor(Equatable, Hashable, Writable):
-    var id: Int
-    var label: String
-    var reading: Float64
-```
+### Memeriksa Struktur Tipe dengan `reflect[T]`
+Untuk mengkueri tipe pada *compile time*, gunakan alias bawaan `reflect[T]` (yang merujuk pada `Reflected[T]`). Anda dapat mengambil nama tipe, jumlah *field*, nama setiap *field*, dan tipe datanya, lalu mengiterasinya memakai `comptime for`.
+- Nama tipe akan menampilkan parameter yang telah diterapkan beserta *path* modulnya (sebagian tipe inti seperti `Int`, `Float64`, `Bool`, `String`, dan `List` tampil tanpa *path*, sedangkan `Dict`, `Optional`, dan `Set` menampilkan *path* lengkap).
+- Jika hanya memerlukan nama dasar tanpa parameter maupun *path*, gunakan `base_name()`.
+- Untuk mengambil satu *field* spesifik pada tipe konkret, akses langsung berdasarkan nama melalui `reflect[T].field["nama"]`. Untuk tipe berparameter, gunakan iterasi berbasis indeks.
 
-Kode ini tidak menggunakan *operator overload* atau *boilerplate*. Mojo memeriksa *struct* tersebut pada *compile time*, mengecek bahwa setiap *field* mendukung kesetaraan, dan menghasilkan kode perbandingannya. Itulah yang dilakukan refleksi.
+### Penggunaan bersama Traits dan Utilitas Tingkat Rendah
+Refleksi bekerja sangat efektif di dalam *trait* dengan metode bawaan (*provided methods*), sehingga perilaku yang ditulis sekali dapat langsung dinikmati oleh setiap *struct* yang memenuhi *trait* tersebut menggunakan `Self`. Selain itu, Mojo menyediakan utilitas untuk mengecek tata letak memori (`field_offset()`), tipe ekspresi (`type_of(x)`), *origin* atau *lifetime* referensi (`origin_of(x)`), lokasi kode sumber (`call_location()` dan `source_location()`), serta nama fungsi (`get_function_name` dan `get_linkage_name`).
 
-Refleksi tidak memiliki biaya *runtime*. Kompiler mengerjakan semuanya di awal dan menghasilkan kode yang seefisien kode yang ditulis manual.
+---
 
-Pada contoh ini, `Sensor` juga memenuhi `Hashable` dan `Writable`. Dengan memenuhinya, instans dapat digunakan sebagai kunci `Dict` atau elemen `Set`, serta dicetak dengan rapi tanpa kode tambahan.
+## Attributes
 
-## Memeriksa sebuah tipe
+Tabel berikut merangkum API refleksi, utilitas tipe, dan fungsi lokasi kode sumber di Mojo:
 
-Gunakan alias `reflect[T]` untuk memeriksa tipe pada *compile time*. Bawaan di Mojo, alias ini merujuk ke `Reflected[T]`, sebuah tipe *handle* dengan metode statis untuk mengkueri tipe.
+| API / Utilitas | Asal Modul | Fungsi Utama | Catatan Penting |
+| :--- | :--- | :--- | :--- |
+| **`reflect[T]`** | Bawaan (*builtin*) | Alias untuk `Reflected[T]`; mengkueri `name()`, `base_name()`, `field_count()`, `field_names()`, `field_types()`, dan `field["nama"]`. | Pencarian berbasis nama wajib memakai tipe konkret; tipe berparameter memakai indeks. |
+| **`reflect[T].field_ref[idx]`** | Bawaan (*builtin*) | Mengakses referensi ke *field* berdasarkan indeks pada *compile time*. | Berguna untuk perbandingan (`diff_fields`) atau penyalinan otomatis di dalam *trait*. |
+| **`reflect[T].field_offset`** | Bawaan (*builtin*) | Mengembalikan *byte offset* suatu *field* (menerima `name=` atau `index=`). | Memperhitungkan *alignment padding* untuk serialisasi *zero-copy* atau *interop* C. |
+| **`type_of(x)`** | Bawaan (tanpa impor) | Mengambil tipe dari sebuah ekspresi untuk dipakai pada posisi parameter. | Bekerja sepenuhnya pada *compile time*. |
+| **`origin_of(x)`** | Bawaan (tanpa impor) | Menangkap *origin* (*lifetime* dan mutabilitas) dari sebuah referensi. | Mengikat masa hidup referensi kembalian ke inputnya. |
+| **`call_location()`** | `std.reflection` | Mengembalikan lokasi kode sumber milik pemanggil (*call site*). | Bungkus fungsi dengan `@inline(.always)` atau `@inline(.nodebug)` agar akurat. |
+| **`source_location()`** | `std.reflection` | Mengembalikan lokasi tempat fungsi tersebut dipanggil. | Kurang ideal untuk pesan asersi karena tidak menunjuk ke pemanggil. |
+| **`get_function_name[f]()`** | `std.reflection` | Mengambil nama fungsi sesuai penulisan di kode sumber. | Menerima fungsi sebagai nilai parameter pada *compile time*. |
+| **`get_linkage_name[f]()`** | `std.reflection` | Mengambil nama simbol fungsi hasil *mangling* untuk *linker*. | Berguna untuk *logging*, *tracing*, atau *dispatch*. |
 
-Kode berikut menggunakan `reflect[T]` untuk memeriksa struktur suatu tipe:
+---
 
+## Examples
+
+Berikut adalah 5 contoh kode penerapan refleksi dan utilitas tipe di Mojo:
+
+### 1. Memeriksa Struktur Tipe dengan `reflect[T]` (`show_type`)
 ```mojo
 def show_type[T: AnyType]():
     comptime type_name = reflect[T].name()
@@ -46,95 +57,31 @@ def show_type[T: AnyType]():
         comptime field_type = reflect[field_types[idx]].name()
         var intro = "├──" if idx < (field_count - 1) else "└──"
         print(intro, " var ", field_name, ": ", field_type, sep="")
-```
 
-Buat beberapa tipe untuk mengujinya:
-
-```mojo
 @fieldwise_init
 struct MyStruct:
     var x: String
     var y: Optional[Int]
 
-comptime DefaultItemCount = 10
-
-struct ParameterizedStruct[
-    T: Movable & Deinitable, item_count: Int = DefaultItemCount
-]:
-    var list: List[Self.T]
-    def __init__(out self):
-        self.list = List[Self.T](...)
-
 def main():
-    show_type[MyStruct](); print()
-    show_type[Optional[Float64]](); print()
-    show_type[Dict[Int, String]](); print()
-    show_type[ParameterizedStruct[String, item_count=5]]()
+    show_type[MyStruct]()
+    print(reflect[List[Int]].base_name())  # List
 ```
 
-Saat dijalankan, kode ini mencetak nama setiap *struct* beserta *field* dan tipenya. *Loop* `comptime for` atas *field* diselesaikan pada *compile time*. Saat *runtime*, hanya pemanggilan `print()` hasilnya yang dieksekusi:
-
-```text
-struct tests.MyStruct
-├── var x: String
-└── var y: std.collections.optional.Optional[SIMD[DType.int, 1]]
-
-struct std.collections.optional.Optional[SIMD[DType.float64, 1]]
-└── var _value: std.utils.variant.Variant[, {}]
-
-struct std.collections.dict.Dict[SIMD[DType.int, 1], String, \
-  std.hash._ahash.AHasher[[0, 0, 0, 0] : SIMD[DType.uint64, 4]]]
-├── var _table: std.collections._swisstable.SwissTable[\
-  SIMD[DType.int, 1], String, std.hash._ahash.AHasher[\
-  [0, 0, 0, 0] : SIMD[DType.uint64, 4]]]
-└── var _order: List[SIMD[DType.int32, 1]]
-
-struct tests.ParameterizedStruct[String, 5 : SIMD[DType.int, 1]]
-└── var list: List[String]
-```
-
-Outputnya menggunakan nama yang diselesaikan oleh kompiler, dan tampilan persisnya dapat berubah seiring perkembangan kompiler.
-
-Nama muncul dengan parameternya yang sudah diterapkan. Sebagian tercetak polos dan sebagian lainnya membawa *path* modul: `Int`, `Float64`, `Bool`, `String`, dan `List` tampil tanpa *path*, sedangkan `Dict`, `Optional`, dan `Set` menampilkan *path*-nya. *Struct* Anda sendiri membawa nama modul yang mendeklarasikannya. Alias diselesaikan ke tipe yang dirujuknya, sehingga `Int` dan `Float64` muncul sebagai tipe SIMD satu elemen di bawahnya. Nilai parameter dicetak beserta tipenya.
-
-Jika Anda hanya membutuhkan nama tipe dasar, gunakan `base_name()`:
-
+### 2. Mendeteksi Perubahan Tingkat Field (`diff_fields`)
 ```mojo
-print(reflect[List[Int]].base_name())       # List
-print(reflect[Dict[String, Int]].base_name()) # Dict
-```
-
-Ketika Anda membutuhkan satu *field*, akses berdasarkan nama alih-alih melakukan iterasi:
-
-```mojo
-comptime host_handle = reflect[Config].field["host"]
-var default_host: host_handle.T = "localhost"
-print(default_host)  # localhost
-```
-
-Pencarian berbasis nama membutuhkan tipe konkret. Jika `T` berparameter, gunakan iterasi berbasis indeks sebagai gantinya.
-
-## Mendeteksi perubahan tingkat *field* antara dua nilai
-
-Bandingkan dua nilai dan daftarkan *field* mana yang berbeda. Gunakan ini untuk asersi pengujian, *audit log*, pelacakan perubahan, atau *debugging*.
-
-```mojo
-def diff_fields[T: AnyType](...) -> List[String]:
+def diff_fields[T: AnyType](a: T, b: T) -> List[String]:
     comptime names = reflect[T].field_names()
     comptime types = reflect[T].field_types()
     var diffs = List[String]()
     comptime for idx in range(reflect[T].field_count()):
         comptime if conforms_to(types[idx], Equatable):
-            ref a_val = reflect[T].field_ref[idx](...)
-            ref b_val = reflect[T].field_ref[idx](...)
+            ref a_val = reflect[T].field_ref[idx](a)
+            ref b_val = reflect[T].field_ref[idx](b)
             if a_val != b_val:
                 diffs.append(String(comptime (names[idx])))
     return diffs^
-```
 
-Sebagai contoh, pertimbangkan tipe konfigurasi berikut:
-
-```mojo
 @fieldwise_init
 struct Config(Equatable):
     var host: String
@@ -143,25 +90,7 @@ struct Config(Equatable):
     var timeout: Float64
 ```
 
-`diff_fields()` membandingkan dua nilai `Config` dan mengembalikan nama-nama *field* yang berbeda:
-
-```mojo
-def main():
-    var old = Config("localhost", 8080, False, 30.0)
-    var new = Config("localhost", 9090, True, 30.0)
-    var changes = diff_fields(old, new)
-    for name in changes:
-        print("changed:", name)
-# changed: port
-# changed: verbose
-```
-
-## Tulis sekali, gunakan kembali di mana saja dengan *traits*
-
-Refleksi sangat kuat ketika digunakan dalam *trait* dengan metode bawaan (*provided methods*). Metode tersebut berjalan untuk *struct* mana pun yang memenuhi persyaratan *trait*.
-
-`MakeCopyable` menduplikasi setiap *field* yang dapat disalin (*copyable*) dari satu instans ke instans lain:
-
+### 3. Metode Bawaan pada Trait (`MakeCopyable`)
 ```mojo
 trait MakeCopyable:
     def copy_to(self, mut other: Self):
@@ -171,40 +100,12 @@ trait MakeCopyable:
         comptime for idx in range(field_count):
             comptime field_type = field_types[idx]
             comptime if conforms_to(field_type, Usable):
-                reflect[Self].field_ref[idx](...) = reflect[Self].field_ref[
+                reflect[Self].field_ref[idx](other) = reflect[Self].field_ref[
                     idx
-                ](...).copy()
+                ](self).copy()
 ```
 
-*Struct* yang memenuhi *trait* menerima `copy_to()` tanpa menulis implementasi. Sebagai metode *trait*, `copy_to()` memiliki akses langsung ke `Self`. Anda tidak memerlukan parameter tipe.
-
-```mojo
-@fieldwise_init
-struct MultiType(MakeCopyable, Writable):
-    var w: String
-    var x: Int
-    var y: Bool
-    var z: Float64
-    def write_to[W: Writer](...):
-        writer.write(String(t"[{self.w}, {self.x}, {self.y}, {self.z}]"))
-
-def main():
-    var original = MultiType("Hello", 1, True, 2.5)
-    var target = MultiType("", 0, False, 0.0)
-    original.copy_to(target)
-    print(target)  # [Hello, 1, True, 2.5]
-```
-
-Anda mendefinisikan perilakunya sekali. Setiap *struct* yang memenuhi *trait* mendapatkannya sebagai metode bawaan.
-
-## Tata letak, lokasi kode sumber, dan utilitas tipe
-
-Alat-alat ini mengekspos detail tingkat lebih rendah seperti tata letak memori (*layout*), *lifetime*, dan informasi kode sumber.
-
-### Tata letak *field* dan *byte offset*
-
-Saat Anda membutuhkan tata letak *field* untuk serialisasi *zero-copy*, interoperabilitas C, atau perataan (*alignment*), gunakan `field_offset()`:
-
+### 4. Memeriksa Tata Letak Memori dan Byte Offset (`field_offset`)
 ```mojo
 struct Packet:
     var flags: UInt8
@@ -219,115 +120,58 @@ def show_layout[T: AnyType]():
 
 def main():
     show_layout[Packet]()
-# flags at byte 0
-# id at byte 4 (alignment padding: 3 bytes)
-# payload at byte 8
+    # flags at byte 0
+    # id at byte 4 (alignment padding: 3 bytes)
+    # payload at byte 8
 ```
 
-`field_offset` menerima `name=` atau `index=` dan memperhitungkan *alignment padding*. Celah antara `flags` (1 byte) dan `id` (byte 4) menunjukkan kompiler menyisipkan 3 byte *padding* agar `id` sejajar pada batas 4 byte.
-
-### Tipe dan *origin*
-
-Dua fungsi menyediakan akses *compile-time* ke informasi tipe dan *lifetime* dari ekspresi:
-
-- `type_of(x)` mengembalikan tipe dari sebuah ekspresi untuk digunakan pada posisi parameter:
-
-  ```mojo
-  def make_default[T: Defaultable]() -> T:
-      return T()
-
-  def main():
-      var x = 42
-      var y = make_default[type_of(x)]()
-      print(y)  # 0
-  ```
-
-- `origin_of(x)` menangkap *origin* (*lifetime* dan mutabilitas) dari sebuah referensi.
-
-  Di Mojo, setiap referensi memiliki *origin* yang melacak nilai mana yang dibacanya dan apakah ia dapat memutasi nilai tersebut. `origin_of(x)` menangkap informasi ini pada *compile time* sehingga Anda dapat meneruskannya melalui tanda tangan fungsi.
-
-  Fungsi ini muncul pada tanda tangan tempat referensi yang dikembalikan harus terikat pada *lifetime* input:
-
-  ```mojo
-  from std.os import abort
-
-  def first_ref[
-      T: Movable
-  ](...) -> ref[list[0]] T:
-      if not list:
-          abort("empty list")
-      return list[0]
-
-  def main():
-      var l: List[Int] = [1, 2, 3]
-      ref x = first_ref(l)
-      print(x)   # 1
-      x += 10    # memodifikasi list asli melalui referensi
-      print(l)   # [11, 2, 3]
-      l = []
-      first_ref(l)  # abort dengan "empty list"
-  ```
-
-  Referensi yang dikembalikan berbagi *origin* dengan `list`, sehingga kompiler mengetahui bahwa referensi tersebut valid selama `list` masih ada. Keduanya tersedia tanpa impor.
-
-### Lokasi kode sumber
-
-`call_location()` mengembalikan lokasi kode sumber milik pemanggil, bukan lokasi pemanggilan `call_location()` itu sendiri. Saat membangun asersi atau validator, pesan kesalahan lebih berguna jika menunjuk ke lokasi pemanggilan (*call site*):
-
+### 5. Melaporkan Lokasi Pemanggil pada Asersi (`call_location`)
 ```mojo
 from std.reflection import call_location
 
 @inline(.always)
-def require(
-    cond: Bool, msg: String = "requirement failed"
-) raises:
+def require(cond: Bool, msg: String = "requirement failed") raises:
     if not cond:
         raise Error(call_location().prefix(msg))
 
 def main() raises:
     var x = 5
     require(x > 10, "x must be > 10")
-# Error: At /path/to/file.mojo:10:5: x must be > 10
+    # Error: At /path/to/file.mojo:10:5: x must be > 10
 ```
 
-Tandai fungsi pembungkusnya dengan `@inline(.always)` (atau `@inline(.nodebug)`). Dekorator itulah yang menjamin lokasi yang dilaporkan oleh fungsi; tanpanya, hasilnya bergantung pada apakah kompiler meng-*inline* pemanggilan tersebut atau tidak. `call_location()` juga menerima parameter opsional `inline_count`. Nilai *default*-nya (`1`) melaporkan lokasi pemanggilan langsung. Nilai yang lebih tinggi melewati level tambahan, dan kompiler harus meng-*inline* setiap level dalam rantai tersebut.
+---
 
-`source_location()` mengembalikan lokasi tempat `source_location()` dipanggil. Ini kurang berguna untuk *debugging* karena melaporkan lokasi pemanggilan, bukan pemanggilnya:
+## Security and Privacy
 
-```mojo
-from std.reflection import source_location
+- **Asersi dan Audit Lebih Aman:** Kemampuan memeriksa struktur *struct* saat kompilasi (`diff_fields`) dan melaporkan lokasi pemanggilan secara presisi (`call_location()`) memperkuat validasi input, pengujian, serta pencatatan *audit log* tanpa risiko kebocoran data akibat salah *hardcode*.
+- **Pencegahan Referensi Dangling:** Utilitas `origin_of(x)` memastikan referensi yang dikembalikan suatu fungsi selalu terikat pada *lifetime* inputnya sehingga kompiler mencegah penggunaan referensi setelah nilai aslinya dihancurkan.
 
-def log(msg: String):
-    var loc = source_location()
-    print(
-        "[", loc.file_name(), ":", loc.line(), "] ",
-        msg, sep=""
-    )
+---
 
-def main():
-    log("starting up")
-# [/path/to/file.mojo:4:15] starting up
-```
+## Technical Summary
 
-### Nama fungsi
+- Seluruh iterasi `comptime for` dan kueri `reflect[T]` diselesaikan di waktu kompilasi; pada saat *runtime*, hanya instruksi akhir (seperti pemanggilan `print()`) yang dieksekusi sehingga menghasilkan performa setara kode yang ditulis manual.
+- Alias tipe diselesaikan ke tipe dasarnya saat direfleksikan—sebagai contoh, `Int` dan `Float64` muncul sebagai representasi vektor `SIMD` satu elemen.
+- `field_offset()` memperhitungkan *alignment padding* secara otomatis (misalnya 3 byte *padding* antara `UInt8` pada byte 0 dan `UInt32` pada byte 4).
 
-Ambil nama kode sumber atau simbol *linker* sebuah fungsi pada *compile time*. Gunakan ini untuk *logging*, *tracing*, atau *dispatch*:
+---
 
-```mojo
-from std.reflection import get_function_name, get_linkage_name
+## Specifications
 
-def process_data():
-    pass
+- **Syarat `call_location()`:** Fungsi pembungkus wajib diberi dekorator `@inline(.always)` atau `@inline(.nodebug)` agar lokasi pemanggil selalu terlapor akurat. Parameter opsional `inline_count` (bawaan `1`) dapat dinaikkan jika perlu melewati beberapa lapisan fungsi yang seluruhnya di-*inline*.
+- **Akses Field Berdasarkan Nama:** `reflect[T].field["nama"]` hanya dapat digunakan pada tipe konkret; gunakan iterasi berbasis indeks untuk tipe generik/berparameter.
 
-def main():
-    print(get_function_name[process_data]())   # process_data
-    print(get_linkage_name[process_data]())    # mangled symbol
-```
+---
 
-`get_function_name[func]()` mengembalikan nama sebagaimana tertulis di kode sumber. `get_linkage_name[func]()` mengembalikan nama simbol hasil *mangling*.
+## Compatibility
 
-Keduanya menerima fungsi sebagai nilai parameter.
+- **Interoperabilitas C & Serialisasi:** `field_offset()` dirancang untuk membantu verifikasi tata letak memori pada skenario serialisasi *zero-copy* dan interoperabilitas dengan struktur data C.
+- **Ekosistem Trait Mojo:** Terintegrasi penuh dengan *trait* bawaan seperti `Equatable`, `Hashable`, `Writable`, `Copyable`, `Deinitable`, dan `Defaultable`, serta dukungan `conforms_to()`.
+- **Stabilitas API:** Karena fitur masih dalam pengembangan, format output nama tipe yang diselesaikan kompiler maupun antarmuka paket *reflection* dapat berubah pada rilis Mojo mendatang.
 
-## Pelajari lebih lanjut
+---
 
-Kunjungi dokumentasi paket *reflection* untuk detail API. Pelajari lebih lanjut tentang *traits*.
+## References
+
+https://mojolang.org/docs/manual/metaprogramming/reflection/

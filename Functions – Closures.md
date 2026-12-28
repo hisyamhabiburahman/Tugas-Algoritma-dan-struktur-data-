@@ -1,19 +1,53 @@
 # Closures (Klosur)
 
-> **Fitur yang terus berkembang**
+> **Catatan Perkembangan Fitur**
 >
-> *Closures* merupakan bagian lama dari Mojo yang digunakan di seluruh *standard library* dan infrastruktur *kernel*.
+> *Closure* telah lama menjadi komponen inti dalam bahasa Mojo yang dimanfaatkan secara luas di seluruh pustaka standar (*standard library*) dan infrastruktur *kernel*.
 >
-> Sintaks *capture-list* Mojo yang diperbarui kini tersedia. Contoh kode pada halaman ini mencerminkan perilaku kompiler yang telah didesain ulang.
+> Kini Mojo hadir dengan pembaruan sintaks *capture-list*. Seluruh contoh kode pada dokumentasi ini mengikuti rancangan perilaku kompiler yang baru.
 
-*Closure* adalah fungsi yang dibundel bersama nilai-nilai dari *scope* di sekitarnya. Anda mendefinisikannya di satu tempat lalu meneruskannya ke tempat lain untuk dijalankan. *Closure* membawa data yang ditangkap (*captured*) bersamanya. Kompiler mengubahnya menjadi tipe yang memiliki perilaku sekaligus penyimpanan. Kode yang mengeksekusi *closure* tidak perlu tahu dari mana data tersebut berasal.
+## General
 
-Hal ini memungkinkan *closure* membawa *state* dan konfigurasi ke dalam kode yang dieksekusi belakangan atau di tempat lain. Konfigurasi memakai konvensi penangkapan (*capture conventions*) untuk menentukan bagaimana *closure* berinteraksi dengan nilai yang ditangkap—memilih antara referensi *read-only*, referensi *mutable*, salinan (*copies*), atau pemindahan (*moves*).
+Secara sederhana, *closure* merupakan sebuah fungsi yang dikemas bersama data atau nilai dari lingkungan (*scope*) di sekitarnya. Anda dapat membuatnya di suatu bagian kode, lalu mengirimkannya ke bagian lain untuk dieksekusi sambil tetap membawa data yang telah ditangkap (*captured*). Di balik layar, kompiler mengonversi *closure* menjadi tipe data khusus yang menggabungkan logika fungsi sekaligus ruang penyimpanannya. Dengan begitu, bagian kode yang menjalankannya tidak perlu mengetahui asal-usul data tersebut.
 
-*Closure* di Mojo terlihat seperti fungsi bersarang (*nested functions*), tetapi menggunakan sintaks khusus. Kurung kurawal setelah daftar argumen membentuk *capture list* yang mendeklarasikan nilai luar mana saja yang ditangkap *closure* dan bagaimana ia berinteraksi dengannya.
+Mekanisme ini mempermudah *closure* membawa *state* maupun konfigurasi ke proses yang dijalankan di waktu atau tempat berbeda. Interaksi *closure* dengan data yang ditangkap diatur melalui konvensi penangkapan (*capture conventions*), sehingga pengembang dapat memilih antara referensi *read-only*, referensi *mutable*, penyalinan nilai (*copy*), atau pemindahan kepemilikan (*move*).
 
-*Capture list*-lah yang membedakan *closure* dari fungsi bersarang biasa. Ini memberi kompiler informasi yang dibutuhkan untuk mengelola nilai yang ditangkap secara aman dan menghilangkan ambiguitas. Saat Anda menentukan cara sebuah nilai ditangkap, kompiler dapat menegakkan penggunaan yang benar:
+Sekilas, *closure* di Mojo menyerupai fungsi bersarang (*nested function*), namun perbedaannya terletak pada penggunaan tanda kurung kurawal setelah daftar parameter. Bagian ini disebut *capture list*, yang berfungsi mendeklarasikan variabel luar apa saja yang diambil beserta cara *closure* memperlakukannya. Melalui deklarasi ini, kompiler dapat menjaga keamanan pengelolaan memori dan mencegah ambiguitas. Tanpa adanya *capture list*, fungsi di dalam tidak diizinkan mengakses variabel milik fungsi yang membungkusnya.
 
+### Peran Penting Closures
+*Closure* memungkinkan pemisahan antara tahap mendefinisikan instruksi dan tahap mengeksekusinya. Anda cukup membungkus logika beserta data pendukungnya dalam satu paket, lalu meneruskannya untuk dijalankan belakangan, di lokasi kode berbeda, bahkan pada perangkat keras (*hardware*) lain. Pola inilah yang menjadi fondasi ekspresi komputasi di Mojo.
+
+### Capture List
+Penulisan seperti `{imm x, mut y}` memberikan instruksi eksplisit kepada kompiler mengenai perlakuan variabel luar di dalam *closure*. Pada contoh tersebut, `x` diambil sebagai referensi tetap (*immutable*) sehingga hanya dapat dibaca, sedangkan `y` diambil sebagai referensi yang dapat diubah (*mutable*) sehingga perubahannya ikut berdampak ke *scope* luar.
+
+Karena Mojo dirancang sebagai bahasa pemrograman sistem, setiap penangkapan nilai wajib ditulis secara eksplisit. Kejelasan mengenai apakah sebuah *closure* hanya membaca, menyalin, atau mengambil alih kepemilikan data sangat krusial bagi kinerja maupun akurasi program.
+
+---
+
+## Attributes
+
+Tabel berikut merangkum berbagai konvensi penangkapan (*capture conventions*) yang tersedia pada *capture list* Mojo:
+
+| Konvensi | Bentuk Eksplisit | Bentuk Implisit | Penjelasan |
+| :--- | :--- | :--- | :--- |
+| **Immutable reference** | `{imm name}` | `{imm}` | Mengambil referensi *read-only*. *Closure* akan selalu membaca nilai paling baru dari variabel asli, termasuk jika nilainya berubah setelah *closure* dibuat. |
+| **Mutable reference** | `{mut name}` | `{mut}` | Mengambil referensi *mutable*. Modifikasi yang dilakukan di dalam *closure* akan langsung mengubah variabel aslinya di *scope* luar. |
+| **Copy** | `{var name}` | `{var}` | Menyalin nilai secara terpisah tepat saat *closure* didefinisikan. Perubahan pada variabel asal tidak memengaruhi salinan di dalam *closure*, begitu pula sebaliknya. |
+| **Transfer (Move)** | `{var name^}` | `{var^}` | Memindahkan hak kepemilikan data ke dalam *closure* tanpa proses penyalinan. Variabel asalnya langsung dianggap tidak berlaku dan tak bisa diakses lagi. |
+| **Caller-determined** | `{ref name}` | — | Sifat mutabilitasnya menyesuaikan konteks pihak pemanggil (menjadi *mutable* bila diberi referensi *mutable*, dan menjadi *immutable* bila diberi referensi *immutable*). |
+
+**Poin Tambahan:**
+- **Syarat Penyalinan (`var`):** Karena penangkapan salinan memicu *copy initializer* saat *closure* dibentuk, tipe datanya wajib memenuhi `ImplicitlyCopyable`. Tipe seperti `List` tidak mendukung ini (gunakan `imm`, `mut`, atau `var name^`). Sementara untuk tipe yang mengalokasikan memori saat disalin seperti `String`, sebaiknya pilih `imm` atau `mut` jika salinan terpisah tidak dibutuhkan.
+- **Batasan Operator Transfer (`^`):** Operator ini hanya sah dipasangkan dengan `var` atau nama variabel polos di dalam *capture list*. Menulis `{mut name^}`, `{ref name^}`, atau `{imm name^}` akan memicu *compiler error*.
+- **Penyalinan Closure:** Sebuah *closure* bisa disalin (*copyable*) selama seluruh nilai yang ditangkapnya juga bersifat *copyable*. Ketika *closure* hasil `{var^}` disalin, setiap data di dalamnya ikut disalin ulang melalui *copy initializer*-nya. Perilaku penyalinan ini berlaku serupa untuk konvensi `imm`, `mut`, maupun `var`.
+
+---
+
+## Examples
+
+Berikut lima contoh penggunaan *closure* dalam kode Mojo:
+
+### 1. Capture Referensi Immutable (`imm`)
 ```mojo
 def main():
     var multiplier = 3
@@ -24,41 +58,7 @@ def main():
     print(scale(5))  # 15
 ```
 
-`scale` adalah *closure*. Ia menangkap `multiplier` dari *scope* pelingkupnya memakai *capture list* (`{imm multiplier}`). Saat Anda memanggil `scale(5)`, *closure* mengalikan `5` dengan nilai `multiplier` yang ditangkap lalu mengembalikan `15`.
-
-Tanpa *capture list*, fungsi di dalam tidak dapat memakai variabel milik fungsi pelingkupnya.
-
-## Mengapa closures penting
-
-*Closure* mengemas perilaku bersama data yang dibutuhkan perilaku tersebut. Anda mendefinisikan pekerjaan di satu tempat, lalu meneruskan paket tersebut untuk dieksekusi belakangan, di tempat lain, atau di *hardware* yang berbeda.
-
-Pemisahan antara mendefinisikan pekerjaan dan mengeksekusi pekerjaan ini menjadi inti cara Mojo mengekspresikan komputasi.
-
-## Capture list
-
-*Capture list* seperti `{imm x, mut y}` memberi tahu kompiler bagaimana *closure* menangkap dan memakai nilai dari *scope* di sekitarnya.
-
-Pada daftar ini, `x` ditangkap sebagai referensi *immutable*. *Closure* dapat membacanya tetapi tidak bisa mengubahnya. `y` ditangkap sebagai referensi *mutable*, sehingga *closure* dapat mengubahnya dan perubahan tersebut terlihat di *scope* luar.
-
-Mojo mewajibkan penangkapan bersifat eksplisit. Dalam bahasa sistem, mengetahui secara pasti nilai apa saja yang dipegang *closure*—serta apakah ia membaca, menyalin, atau mengambil kepemilikannya—penting untuk performa maupun kebenaran.
-
-## Menangkap berdasarkan referensi immutable: imm
-
-Gunakan `imm` ketika *closure* perlu melihat sebuah nilai tetapi tidak mengubahnya:
-
-```mojo
-def main():
-    var threshold = 100
-
-    def is_over(x: Int) {imm threshold} -> Bool:
-        return x > threshold
-
-    print(is_over(50))   # False
-    print(is_over(200))  # True
-```
-
-*Closure* membaca referensi *immutable* ke `threshold`. Ia melihat nilai terkini setiap kali dipanggil, termasuk perubahan yang dibuat setelah *closure* dibuat:
-
+### 2. Referensi Immutable dan Pembaruan State Aktif (`imm`)
 ```mojo
 def main():
     var limit = 10
@@ -68,28 +68,10 @@ def main():
 
     print(check(5))   # True
     limit = 3
-    print(check(5))   # False  (melihat limit yang sudah diperbarui)
+    print(check(5))   # False  (membaca nilai limit terbaru)
 ```
 
-Karena `imm` menangkap referensi, *closure* mencerminkan *state* aktif dari nilai aslinya.
-
-Untuk menangkap setiap nilai luar yang dipakai sebagai referensi *immutable* tanpa menyebutkannya satu per satu, gunakan `{imm}`:
-
-```mojo
-def main():
-    var a = 1
-    var b = 2
-
-    def sum_ab() {imm} -> Int:
-        return a + b
-
-    print(sum_ab())  # 3
-```
-
-## Menangkap berdasarkan referensi mutable: mut
-
-Gunakan `mut` ketika *closure* perlu mengubah nilai yang ditangkap dan membuat perubahan tersebut terlihat di *scope* pelingkup:
-
+### 3. Menangkap Berdasarkan Referensi Mutable (`mut`)
 ```mojo
 def main():
     var total = 0
@@ -102,29 +84,7 @@ def main():
     print(total)  # 30
 ```
 
-Perubahan pada `total` di dalam *closure* mengubah variabel aslinya secara langsung. Ini adalah referensi *mutable*, bukan salinan.
-
-Bentuk implisit `{mut}` menangkap setiap nilai luar yang dipakai dengan referensi *mutable*:
-
-```mojo
-def main():
-    var count = 0
-    var items = List[String]()
-
-    def record(name: String) {mut}:
-        items.append(name)
-        count += 1
-
-    record("alpha")
-    record("beta")
-    print(count)  # 2
-    print(items)  # [alpha, beta]
-```
-
-## Menangkap berdasarkan salinan: var
-
-Gunakan `var` ketika *closure* membutuhkan salinannya sendiri yang independen dari sebuah nilai. Perubahan pada nilai asli tidak memengaruhi *closure*, dan perubahan di dalam *closure* tidak memengaruhi nilai asli.
-
+### 4. Menangkap Berdasarkan Salinan (`var`)
 ```mojo
 def main():
     var snapshot_val = 42
@@ -133,32 +93,10 @@ def main():
         return snapshot_val
 
     snapshot_val = 999
-    print(frozen())  # 42  (menangkap nilai saat waktu definisi)
+    print(frozen())  # 42  (memakai nilai saat closure didefinisikan)
 ```
 
-*Closure* menyalin `snapshot_val` ketika dibuat. Perubahan berikutnya pada `snapshot_val` di *scope* luar tidak memengaruhi salinan milik *closure*.
-
-Bentuk implisit `{var}` menyalin setiap nilai luar yang dipakai:
-
-```mojo
-def main():
-    var x = 10
-    var y = 20
-
-    def snap() {var} -> Int:
-        return x + y
-
-    x = 0
-    y = 0
-    print(snap())  # 30  (memakai nilai yang disalin)
-```
-
-Penangkapan salinan memanggil *copy initializer* nilai tersebut pada titik saat *closure* didefinisikan, sehingga tipe nilainya harus `ImplicitlyCopyable`. `List` bukan tipe tersebut: tangkap dengan `imm` atau `mut`, atau pindahkan dengan `var name^`. Untuk tipe yang salinannya mengalokasikan memori, seperti `String`, utamakan `imm` atau `mut` bila Anda tidak memerlukan salinan independen.
-
-## Transfer capture: var name^
-
-Gunakan `var name^` untuk mentransfer kepemilikan sebuah nilai ke dalam *closure*. *Closure* mengonsumsi *binding* luar, sehingga tidak bisa dipakai lagi setelah *closure* dibuat:
-
+### 5. Transfer Kepemilikan (`var name^`)
 ```mojo
 def main():
     var data: List[Int] = [1, 2, 3]
@@ -167,53 +105,44 @@ def main():
         print(data)
 
     take_data()  # [1, 2, 3]
-    # data tidak bisa dipakai di sini: kepemilikan ditransfer ke closure
-    # print(data)  # Hapus komentar untuk error: 'data' belum terinisialisasi setelah transfer
+    # data tidak bisa dipakai lagi karena kepemilikannya sudah berpindah ke closure
+    # print(data)  # Aktifkan baris ini untuk melihat error 'data' belum terinisialisasi
 ```
 
-*Transfer capture* menghindari penyalinan sepenuhnya. Ini berguna untuk tipe yang mahal disalin atau untuk mentransfer kepemilikan tunggal.
+---
 
-Operator transfer `^` hanya bekerja dengan `var` atau nama polos di dalam *capture list*. `{mut name^}`, `{ref name^}`, dan `{imm name^}` merupakan *compiler error*.
+## Security and Privacy
 
-## Mentransfer setiap capture: var^
+- **Keamanan Memori & Kepemilikan:** Kewajiban menuliskan *capture list* secara eksplisit memudahkan kompiler memantau variabel mana yang dibaca, disalin, atau diambil kepemilikannya, sehingga mencegah kesalahan akses dan ambiguitas.
+- **Mencegah Akses Pasca-Transfer:** Melalui mekanisme `var name^`, variabel di *scope* luar langsung berstatus belum terinisialisasi setelah kepemilikannya dipindahkan, sehingga meminimalkan risiko *use-after-move*.
+- **Menjaga Keutuhan State:** Konvensi `imm` membatasi *closure* agar hanya memiliki akses baca (*read-only*), sementara `var` mengisolasi data sebagai salinan terpisah agar tidak terdampak perubahan dari luar.
 
-*Capture list* `{var^}` mentransfer semua nilai luar yang direferensikan ke dalam *closure*. Seperti *closure* lainnya, nilai *closure* dapat disalin (*copyable*) jika setiap nilai yang ditangkap juga *copyable*.
+---
 
-Pada contoh berikut, `label` yang ditangkap adalah `String` (yang *copyable*), sehingga *closure* `tag` juga *copyable* dan bisa di-*assign* ke variabel baru:
+## Technical Summary
 
-```mojo
-def main():
-    var label = "sensor-1"
+- *Closure* dikompilasi menjadi tipe data terpadu yang menyimpan logika eksekusi beserta data tangkapannya.
+- Memisahkan proses pendefinisian tugas dari eksekusinya agar bisa dijalankan di waktu, lokasi, atau *hardware* yang berbeda.
+- Pada penggunaan `{ref name}`, sifat mutabilitas dapat dicek saat kompilasi (*compile-time*) memakai `comptime if origin_of(items).mut:`.
 
-    def tag() {var^} -> String:
-        return label
+---
 
-    var also_tag = tag  # menyalin closure (beserta capture-nya)
-    print(tag())        # sensor-1
-    print(also_tag())   # sensor-1
-```
+## Specifications
 
-Saat Anda menyalin *closure* yang dibuat dengan `{var^}`, setiap nilai yang ditangkap disalin lagi melalui *copy initializer*-nya. Untuk *closure* yang menangkap nilai besar atau mahal, perhatikan biayanya.
+- **Letak Sintaks Capture List:** Tanda `{...}` ditulis tepat setelah daftar argumen fungsi bersarang dan sebelum deklarasi tipe kembalian (`-> ReturnType:`).
+- **Persyaratan Trait Salinan:** Penangkapan dengan `var` menuntut tipe data mengimplementasikan `ImplicitlyCopyable`.
+- **Ketentuan Transfer Kepemilikan:** Operator `^` hanya diperbolehkan untuk `var` atau nama variabel polos di dalam *capture list*.
 
-Penyalinan tidak bergantung pada `{var^}`. *Closure* dengan *capture* `imm`, `mut`, atau `var` menyalin dengan cara yang sama ketika nilai yang ditangkapnya *copyable*.
+---
 
-## Mutabilitas ditentukan pemanggil: ref
+## Compatibility
 
-Gunakan `{ref name}` ketika mutabilitas *closure* bergantung pada konteks pemanggil. Jika pemanggil menyediakan referensi *mutable*, *closure* menangkap secara *mutable*. Jika *immutable*, *closure* menangkap secara *immutable*.
+- **Standard Library & Infrastruktur Kernel Mojo:** Telah terintegrasi dan dipakai secara menyeluruh di *standard library* serta infrastruktur *kernel* Mojo.
+- **Kompiler Mojo:** Mengikuti sintaks *capture-list* terbaru sesuai desain ulang kompiler Mojo.
+- **Dukungan Lintas Hardware:** Memfasilitasi pengiriman paket tugas dan data untuk dieksekusi di beragam *hardware*.
 
-Contoh berikut memakai `comptime if origin_of(items).mut` untuk memeriksa bagaimana *closure* menangkap nilai pada tiap *call site*:
+---
 
-```mojo
-def show_mutability(ref items: List[Int]):
-    def report() {ref items}:
-        comptime if origin_of(items).mut:
-            print("mut")
-        else:
-            print("immut")
-    report()
+## References
 
-# Tampilkan immutabilitas: `xs` memakai konvensi argumen `imm` default
-def from_imm(xs: List[Int]):
-    show_mutability(xs)  # xs adalah referensi immutable di sini
-
-# Tampilkan mutabilitas: `xs` memakai konvens
+https://mojolang.org/docs/manual/functions/closures/

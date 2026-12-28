@@ -1,62 +1,52 @@
-# Struct referensi-diri (Self-referential structs)
+# Struct Referensi-Diri (Self-referential Structs)
 
-Beberapa struktur data kurang cocok dengan semantik nilai (*value semantics*). *List*, *tree*, dan *graph* semuanya membutuhkan *node* yang saling menunjuk. Anda tidak bisa membangunnya dengan menyarangkan satu nilai di dalam nilai lain, karena tipenya akan terus membesar tanpa batas.
+## General
 
-Di Mojo, Anda membangun bentuk-bentuk ini dengan *pointer*, alokasi *heap*, dan pembersihan manual. Idenya mungkin terasa baru pada awalnya, tetapi polanya tetap sederhana begitu Anda melihatnya langkah demi langkah.
+Struktur data tertentu seperti *list*, *tree*, dan *graph* tidak cocok bila dibangun murni menggunakan semantik nilai (*value semantics*), karena setiap *node* perlu saling menunjuk satu sama lain. Di Mojo, sebuah *struct* tidak diperbolehkan menyimpan instans dari dirinya sendiri secara langsung—bahkan bila dibungkus dengan `Optional`—karena setiap *struct* wajib memiliki ukuran tata letak (*layout*) yang tetap saat kompilasi. Menyarangkan tipe secara rekursif akan membuat ukuran tipe membesar tanpa batas.
 
-## Hindari referensi-diri langsung
+Solusi untuk membangun struktur data tersebut di Mojo adalah memadukan ***pointer***, **alokasi *heap***, dan **pembersihan memori secara manual**. Karena *pointer* selalu berukuran tetap, sebuah *node* dapat menunjuk ke *node* lain tanpa meledakkan ukuran tipenya.
 
-Mojo tidak mengizinkan Anda membuat tipe yang menyimpan instans dari dirinya sendiri, bahkan saat disarangkan di dalam `Optional`:
+### Pola Membangun dan Mengelola Node Referensi-Diri
+1. **Mendefinisikan Alias Pointer & Status *Null*:** Gunakan alias tipe seperti `Pointer[Self, MutUnsafeUntrackedOrigin]` yang dibungkus dalam `Optional` untuk merepresentasikan tautan `next`. `MutUnsafeUntrackedOrigin` menandakan memori dialokasikan secara dinamis di luar pelacakan *lifetime checker*, sedangkan `Optional` menyediakan status *null* tanpa *overhead* memori tambahan.
+2. **Alokasi dan Penulisan Node (`make_node`):** Pesan ruang dengan `alloc()`, lepaskan kepemilikan sementara memakai `unsafe_leak()` agar *node* dapat bertahan melewati *scope* fungsi, lalu tulis instans *node* ke alamat tersebut menggunakan `unsafe_write()`.
+3. **Pembebasan Dua Langkah (`free_node`):** Panggil `unsafe_deinit_pointee()` terlebih dahulu untuk menjalankan *deinitializer* nilai yang disimpan (misalnya membebaskan *heap buffer* milik `String`), baru kemudian pasangkan kembali *pointer* ke `ThinAllocation` dengan *layout* `{length = 1}` dan bebaskan menggunakan `dealloc()`.
+4. **Menautkan, Menelusuri, dan Membersihkan:** Saat menautkan *node* baru lewat `append()`, bebaskan rantai yang sudah ada terlebih dahulu jika mengganti `next`. Saat membersihkan rantai (`free_chain()`), selalu baca `current_ptr[].next` **sebelum** memanggil `free_node()` pada *node* saat ini. Untuk API *linked-list* yang aman di produksi, sembunyikan *raw pointer* di dalam *struct* induk dan bersihkan seluruh *node* secara otomatis di dalam metode `__deinit__`.
 
+---
+
+## Attributes
+
+Tabel berikut merangkum komponen dan API utama dalam membangun *struct* referensi-diri di Mojo:
+
+| Komponen / API | Modul / Tipe | Peran Utama | Catatan Penting |
+| :--- | :--- | :--- | :--- |
+| **`MutUnsafeUntrackedOrigin`** | Bawaan (*builtin*) | Menandai *pointer* ke memori dinamis yang tidak dilacak *lifetime checker*. | Pengembang wajib mengalokasikan dan membebaskan memori secara manual. |
+| **`Optional[Pointer]`** | `std.collections.optional` | Merepresentasikan *pointer* yang bisa bernilai kosong (*null*). | Memiliki tata letak memori identik dengan *raw pointer* (tanpa *overhead*). |
+| **`alloc()` & `unsafe_leak()`** | `std.memory` | Mengalokasikan ruang *heap* dan mengambil *raw pointer* dari `Allocation`. | Diperlukan agar *node* dapat bertahan lebih lama dari fungsi pembuatnya. |
+| **`unsafe_write()`** | Metode `Pointer` | Menginisialisasi dan menulis nilai *node* ke memori yang baru dialokasikan. | Dipasangkan bersama `alloc(...).unsafe_leak()`. |
+| **`unsafe_deinit_pointee()`** | Metode `Pointer` | Menjalankan *deinitializer* pada nilai yang tersimpan di dalam memori. | Wajib dipanggil sebelum `dealloc()` agar *resource* internal (mis. `String`) tidak bocor. |
+| **`ThinAllocation` & `dealloc()`** | `std.memory` | Memasangkan kembali *raw pointer* dengan *layout* aslinya lalu membebaskannya. | Tidak otomatis menjalankan *deinitializer* pada isi *node*. |
+| **`__deinit__(deinit self)`** | Metode *struct* | Membersihkan seluruh rantai *node* secara otomatis saat *struct* induk dihancurkan. | Menyembunyikan detail *raw pointer* dari pengguna API. |
+
+---
+
+## Examples
+
+Berikut adalah 5 contoh kode bertahap untuk membangun dan mengelola *struct* referensi-diri di Mojo:
+
+### 1. Definisi `Node` dengan Pointer Referensi-Diri
 ```mojo
-struct Node:
-    var value: String
-    var next: Optional[Node]  # ERROR: Recursive reference
-    # ...
-```
-
-Setiap *struct* memiliki tata letak (*layout*) tetap. Jika `Node` menyimpan `Node` lain secara langsung, kompiler tidak akan tahu berapa banyak ruang yang harus dipesan. *Field* `Optional` tidak membantu, karena nilai luar tetap membutuhkan ruang untuk nilai di dalamnya.
-
-*Pointer* menyelesaikan masalah ini. *Pointer* memiliki ukuran tetap, dan memungkinkan nilai saling menunjuk tanpa meledakkan ukuran tipe.
-
-## Menambahkan pointer referensi-diri
-
-Kode berikut menunjukkan cara menyiapkan *node* yang dapat menunjuk ke tipenya sendiri. Contoh ini memberi Anda tipe *node* dengan slot nilai dan satu tautan ke *node* berikutnya:
-
-```mojo
-struct Node[T: ImplicitlyCopyable & Writable & Deinitable](
-    Movable
-):
+struct Node[T: ImplicitlyCopyable & Writable & Deinitable](Movable):
     comptime NodePointer = Pointer[Self, MutUnsafeUntrackedOrigin]
     var value: Optional[Self.T]          # Nilai milik `Node`
     var next: Optional[Self.NodePointer]  # Pointer ke `Node` berikutnya
 
-    # Menggunakan nilai `Optional` untuk mengizinkan konstruksi `Node` "kosong"
-    # yang dapat dipindahkan ke memori yang baru dialokasikan
     def __init__(out self, value: Optional[Self.T] = None):
         self.value = value
         self.next = {}
 ```
 
-Kode ini mendefinisikan alias tipe khusus `NodePointer` yang dibangun di atas `Pointer`.
-
-`MutUnsafeUntrackedOrigin` memungkinkan *pointer* merepresentasikan memori yang dialokasikan secara dinamis dan tidak dilacak oleh *lifetime checker*. Anda perlu mengalokasikan sekaligus men-*deallocate* memori sesuai kebutuhan.
-
-*Field* `next` bertipe `Optional[Self.NodePointer]` karena sebuah *node* bisa saja menaut ke *node* lain atau tidak. `Pointer` bersifat *non-nullable*, sehingga `Optional` menyediakan status *null*. `Optional[Pointer]` memiliki tata letak memori yang sama dengan *raw pointer*, sehingga tidak ada *overhead*. Untuk detail pola ini, lihat **Working with nullability**.
-
-Nilai *optional* memungkinkan Anda membuat *node* "kosong", sehingga alokasi memori `Node` baru dapat dipindahkan ke tempatnya.
-
-## Membangun node
-
-Berikut pola utama yang bisa Anda pakai di banyak struktur referensi:
-
-1. Alokasikan ruang.
-2. Konstruksi *node* yang memegang nilai.
-3. Tulis *node* tersebut ke memori yang dialokasikan.
-4. Kembalikan *pointer*-nya.
-
-Contoh penerapan pola tersebut:
-
+### 2. Mengalokasikan dan Membuat Node Baru (`make_node`)
 ```mojo
 from std.memory import alloc
 
@@ -67,14 +57,7 @@ def make_node(value: Self.T) -> Self.NodePointer:
     return node_ptr
 ```
 
-Dalam kasus ini, mengonstruksi *node* (`Self(value)`) cukup sederhana sehingga langsung di-*inline* dengan pemanggilan `unsafe_write()`.
-
-Pendekatan "alokasikan ruang, inisialisasi, dan tulis" ini membuat struktur berbasis *pointer* yang aman di Mojo. `alloc()` mengembalikan `Allocation`, sebuah *handle* pemilik yang diwajibkan kompiler untuk Anda lepaskan sebelum keluar dari *scope*. Itu *default* yang tepat, tetapi *node* harus bertahan lebih lama dari fungsi yang mengalokasikannya, sehingga `make_node()` memanggil `unsafe_leak()` untuk mengambil *raw pointer* dari *handle* tersebut. *Leaking* memindahkan tanggung jawab memori kepada Anda—lihat **More memory allocation patterns** untuk mengetahui kapan memilih tiap pendekatan.
-
-## Membebaskan node
-
-Melepaskan *node* membutuhkan dua langkah: hancurkan nilai yang tersimpan di memori, lalu lepaskan memorinya sendiri. Karena `make_node()` mengembalikan *raw pointer*, Anda perlu memasangkan kembali *pointer* yang di-*leak* dengan *layout* saat dialokasikan agar mendapat `Allocation` yang bisa dikonsumsi `dealloc()`:
-
+### 3. Membebaskan Node dalam Dua Langkah (`free_node`)
 ```mojo
 from std.memory import ThinAllocation, dealloc
 
@@ -88,85 +71,24 @@ def free_node(var node_ptr: Self.NodePointer):
     )
 ```
 
-Kedua langkah ini dipisah karena `dealloc()` melepaskan memori tanpa menjalankan *deinitializer* pada apa pun yang disimpan memori tersebut. Melewatkan `unsafe_deinit_pointee()` akan membocorkan apa pun yang dimiliki nilai *node*, yang pada kasus ini adalah *heap buffer* milik `String`.
-
-Setiap tempat yang menghapus *node* memanggil satu metode ini, sehingga pasangan `make_node()` dan `free_node()` tetap mudah diaudit.
-
-## Menautkan node
-
-Untuk menautkan *node*, buat *node* baru lalu atur *pointer* `next` agar menunjuk ke sana. Contoh ini menunjukkan cara `append()` *node* baru memakai nilai yang diberikan. Jika *node* berikutnya sudah ada, kode akan membebaskannya sebelum menautkan *node* baru:
-
-```mojo
-def append(mut self, value: Self.T):
-    # Bebaskan rantai jika mengganti `next`
-    if case .some(next_ptr) = self.next:
-        next_ptr[].free_chain()
-        Self.free_node(next_ptr)
-    self.next = Self.make_node(value)
-```
-
-## Menelusuri list
-
-Untuk menelusuri *list*, ikuti rantainya hingga mencapai akhir. Kode rekursif membuat ini mudah dibaca. Contoh ini mencetak nilai yang tersimpan pada tiap *node*:
-
-```mojo
-@staticmethod
-def print_list(node: Optional[Self.NodePointer]):
-    match node:
-        case .none:
-            print("Empty list")
-        case .some(node_ptr):
-            var current_value: Optional[Self.T] = node_ptr[].value
-            if case .some(value) = current_value:
-                print(value, end=" ")
-            if case .some(next_ptr) = node_ptr[].next:
-                Self.print_list(next_ptr)
-            else:
-                print()
-```
-
-Polanya sederhana: periksa nilai, cetak jika ada, lalu pindah ke tautan berikutnya. Contoh ini memakai *static method*, tetapi Anda juga bisa mengimplementasikannya sebagai *instance method*.
-
-## Pembersihan (Cleaning up)
-
-Karena Anda mengalokasikan tiap *node* sendiri, Anda juga bertanggung jawab membebaskannya. Pembersihan ini menelusuri rantai dan membebaskan tiap *node* setelah menghancurkan *pointee*-nya:
-
+### 4. Membersihkan Rantai Node Secara Aman (`free_chain`)
 ```mojo
 def free_chain(self):
     var current = self.next
     while case .some(current_ptr) = current:
+        # Baca pointer berikutnya SEBELUM membebaskan node saat ini
         var next_node = current_ptr[].next
         Self.free_node(current_ptr)
         current = next_node
 ```
 
-Perhatikan bahwa *loop* membaca `current_ptr[].next` sebelum membebaskan *node*. Begitu `free_node()` kembali, *pointer* menjadi *dangling* dan membaca melaluinya akan menjadi *use-after-free*.
-
-*Node* "head" tetap teralokasi kecuali Anda membebaskannya sendiri secara eksplisit:
-
-```mojo
-list_head[].free_chain()
-ListNode.free_node(list_head)
-```
-
-## Deinitializer
-
-Saat membangun struktur data Mojo yang sesungguhnya, Anda biasanya menginginkan API aman yang menyembunyikan *raw pointer* dari pengguna. Pada tipe *linked-list* yang lengkap (bukan sekadar demo kecil *node* yang bisa ditautkan), *list* induk menangani alokasi dan pembebasan *node*. Karena memilikinya, ia juga melakukan pembersihan di dalam *deinitializer*-nya.
-
-Berikut contoh kecil yang menunjukkan cara men-*deinitialize* `self`:
-
+### 5. Pembungkus `LinkedList` dengan Deinitializer Otomatis (`__deinit__`)
 ```mojo
 struct LinkedList[T: ImplicitlyCopyable & Writable & Deinitable]:
     comptime _Node = Node[Self.T]
     var _head: Optional[Self._Node.NodePointer]
 
     def __deinit__(deinit self):
-        """Bersihkan list dengan membebaskan semua node.
-
-        Lihat juga:
-        "Choose the form of the Destructor!"
-        -- Gozer, "Ghostbusters" (1984).
-        """
         var curr = self._head
         while case .some(curr_ptr) = curr:
             var next = curr_ptr[].next
@@ -174,97 +96,37 @@ struct LinkedList[T: ImplicitlyCopyable & Writable & Deinitable]:
             curr = next
 ```
 
-## Menggabungkan semuanya
+---
 
-```mojo
-from std.memory import alloc, ThinAllocation, dealloc
+## Security and Privacy
 
-comptime Element = String  # Sesuaikan untuk tipe Anda
-comptime ListNode = Node[Element]
+- **Pencegahan *Use-After-Free*:** Di dalam `free_chain()` maupun `__deinit__()`, tautan `next` wajib dibaca terlebih dahulu sebelum `free_node()` dipanggil. Setelah `free_node()` selesai, *pointer* tersebut menjadi *dangling*, sehingga membacanya lagi akan memicu *use-after-free*.
+- **Pencegahan Kebocoran Memori (*Memory Leak*):** Melewatkan langkah `unsafe_deinit_pointee()` sebelum `dealloc()` akan membocorkan *resource* yang dimiliki oleh isi *node* (seperti *heap buffer* milik `String`). Selain itu, *node* kepala (`list_head`) tetap berada di memori kecuali dibebaskan secara eksplisit atau ditangani oleh `__deinit__`.
 
-struct Node[T: ImplicitlyCopyable & Writable & Deinitable](Movable):
-    comptime NodePointer = Pointer[Self, MutUnsafeUntrackedOrigin]
-    var value: Optional[Self.T]          # Nilai milik `Node`
-    var next: Optional[Self.NodePointer]  # Pointer ke `Node` berikutnya
+---
 
-    # Menggunakan nilai `Optional` untuk mengizinkan konstruksi `Node` "kosong"
-    # yang dapat dipindahkan ke memori yang baru dialokasikan
-    def __init__(out self, value: Optional[Self.T] = None):
-        self.value = value
-        self.next = {}
+## Technical Summary
 
-    # Mengonstruksi `Node` dengan `value` memakai alokasi heap dan
-    # mengembalikan pointer ke `Node` baru.
-    @staticmethod
-    def make_node(value: Self.T) -> Self.NodePointer:
-        var node_ptr = alloc[Self](...).unsafe_leak()
-        node_ptr.unsafe_write(Self(value))
-        return node_ptr
+- Referensi-diri langsung (`var next: Optional[Node]`) ditolak kompiler dengan *error* *Recursive reference* karena melanggar syarat ukuran *layout* statis pada *struct*.
+- Penggunaan `Optional[Self.T]` pada *field* `value` memungkinkan konstruksi *node* "kosong" yang siap dipindahkan ke ruang memori yang baru dialokasikan.
+- Menyatukan alokasi di `make_node()` dan pembebasan di `free_node()` membuat manajemen memori *pointer* jauh lebih mudah diaudit.
 
-    # Menghancurkan pointee, lalu melepaskan alokasi heap `Node` dengan
-    # memasangkan kembali pointer yang di-leak ke layout saat dialokasikan.
-    @staticmethod
-    def free_node(var node_ptr: Self.NodePointer):
-        node_ptr.unsafe_deinit_pointee()
-        dealloc(
-            ThinAllocation(unsafe_owned_ptr=node_ptr).unsafe_with_layout(
-                {length = 1}
-            )
-        )
+---
 
-    # Mengonstruksi `Node` dengan memori teralokasi, meng-assign nilai,
-    # menautkan pointer ke `self.next`. Mengganti `next` yang sudah ada.
-    def append(mut self, value: Self.T):
-        # Bebaskan rantai jika mengganti `next`
-        if case .some(next_ptr) = self.next:
-            next_ptr[].free_chain()
-            Self.free_node(next_ptr)
-        self.next = Self.make_node(value)
+## Specifications
 
-    # Mencetak list mulai dari pointee pointer ini
-    @staticmethod
-    def print_list(node: Optional[Self.NodePointer]):
-        match node:
-            case .none:
-                print("Empty list")
-            case .some(node_ptr):
-                var current_value: Optional[Self.T] = node_ptr[].value
-                if case .some(value) = current_value:
-                    print(value, end=" ")
-                if case .some(next_ptr) = node_ptr[].next:
-                    Self.print_list(next_ptr)
-                else:
-                    print()
+- **Konvensi *Trait* `Node`:** Pada contoh ini, tipe elemen `T` dibatasi dengan *trait* `ImplicitlyCopyable & Writable & Deinitable`, sedangkan `Node` memenuhi `Movable`.
+- **Tata Letak `ThinAllocation`:** Pemasangan kembali *pointer* dari `unsafe_leak()` pada contoh ini menggunakan *layout* `{length = 1}`.
+- **Pembebasan *Head*:** Pemanggilan `list_head[].free_chain()` hanya membebaskan *node-node* setelah *head*; *node* *head* sendiri tetap harus dibebaskan lewat `ListNode.free_node(list_head)`.
 
-    # Melepaskan semua pointee `Node` yang dialokasikan berurutan. Tidak melepas self.
-    def free_chain(self):
-        var current = self.next
-        while case .some(current_ptr) = current:
-            var next_node = current_ptr[].next
-            Self.free_node(current_ptr)
-            current = next_node
+---
 
-def main():
-    var values: List[Element] = ["one", "one", "two", "three", "five", "eight"]
-    var list_head = ListNode.make_node(values[0])
-    var current = list_head
-    for idx in range(1, len(values), 1):
-        current[].append(values[idx])
-        if case .some(next_ptr) = current[].next:
-            current = next_ptr
-    ListNode.print_list(list_head)
-    # Contoh pembersihan. Pada program berumur pendek, OS mengambil kembali memori
-    # saat keluar
-    list_head[].free_chain()
-    ListNode.free_node(list_head)
-```
+## Compatibility
 
-Output:
+- **Fitur Memori Mojo:** Menggunakan API manajemen memori tingkat rendah di `std.memory` (`Pointer`, `alloc`, `dealloc`, `ThinAllocation`, `MutUnsafeUntrackedOrigin`) dan `Optional`.
 
-```text
-one one two three five eight
-```
+---
 
-## Langkah berikutnya
+## References
 
-Pelajari lebih lanjut tentang *pointer* dan keamanan memori pada panduan **using pointers** serta aturan *lifetime* dan *origin* di Mojo. Pelajari juga cara mengelola pembersihan pada dokumentasi *deinitializer* Mojo.
+https://mojolang.org/docs/manual/pointers/reference/

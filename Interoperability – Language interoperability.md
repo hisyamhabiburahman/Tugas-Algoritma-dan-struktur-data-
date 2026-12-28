@@ -1,58 +1,48 @@
-# Interoperabilitas bahasa (Language interoperability)
+# Interoperabilitas Bahasa (Language Interoperability)
 
-Gunakan Mojo tanpa meninggalkan kode Anda saat ini dengan interoperabilitas. Mojo bekerja berdampingan dengan banyak bahasa. Panggil fungsi dan bagikan data sambil tetap memakai *library* serta *tools* yang sudah Anda kenal. Ini memungkinkan Anda memindahkan kode ke Mojo dengan ritme yang sesuai.
+## General
 
-Interoperabilitas memiliki tiga tujuan umum:
+Interoperabilitas memungkinkan Anda memanfaatkan Mojo tanpa harus meninggalkan basis kode yang sudah ada. Mojo dirancang untuk bekerja berdampingan dengan berbagai bahasa pemrograman lain—memanggil fungsi serta bertukar data sambil tetap memakai pustaka (*library*) dan perangkat (*tools*) yang sudah familiar. Pendekatan ini membuat transisi ke Mojo dapat dilakukan secara bertahap sesuai kebutuhan.
 
-- **Performa lebih tinggi.** Migrasikan kode yang kritis terhadap performa (*"hot loops"*) ke Mojo tanpa menulis ulang seluruh aplikasi. Anda bisa mempertahankan infrastruktur yang ada sambil memanfaatkan optimasi Mojo.
-- **Adopsi lebih luas.** Dengan Mojo, Anda tidak perlu menulis ulang semuanya. Adopsi Mojo secara bertahap dan migrasikan aplikasi bagian demi bagian.
-- **Perluasan *library*.** Mojo dapat memanggil bahasa lain. Gunakan *library* yang ditulis dalam bahasa non-Mojo dari Mojo tanpa mengimplementasikan ulang fungsinya.
+Terdapat tiga tujuan utama dari interoperabilitas:
+- **Meningkatkan performa:** Memindahkan bagian kode yang paling kritis terhadap kecepatan (*"hot loops"*) ke Mojo tanpa menulis ulang seluruh aplikasi. Infrastruktur lama tetap dipertahankan sembari menikmati optimasi Mojo.
+- **Memperluas adopsi:** Mengadopsi Mojo secara bertahap bagian demi bagian alih-alih melakukan penulisan ulang total.
+- **Memperluas ekosistem *library*:** Memanggil pustaka yang sudah ditulis dalam bahasa non-Mojo langsung dari Mojo tanpa perlu mengimplementasikannya ulang.
 
-*C Application Binary Interface* (C ABI) mendukung *interop* lintas banyak bahasa dan platform. Dengan itu, Anda memanggil fungsi dan berbagi data lintas batas bahasa. Interoperabilitas Python di Mojo juga memakainya, karena dibangun di atas C API milik CPython.
+*C Application Binary Interface* (C ABI) menjadi fondasi interoperabilitas lintas bahasa dan platform ini, termasuk interoperabilitas Python di Mojo yang dibangun di atas C API milik CPython.
 
-**Gambar 1.** Tiga cara menggunakan Mojo bersama bahasa lain *(aplikasi C/C++/Rust/Python memanggil fungsi Mojo yang di-*export* lewat C ABI; kode lama dan modul Mojo baru saling memanggil saat migrasi bertahap; program Mojo memanggil *library* eksternal lewat C ABI).*
+### Mengenal C ABI
+Ketika kode yang dikompilasi secara terpisah saling memanggil fungsi, keduanya harus menyepakati aturan yang sama—dikenal sebagai *application binary interface* (ABI)—yang meliputi register penyimpan argumen, lokasi nilai kembalian, tata letak tipe data di memori, hingga bagaimana nama fungsi muncul di *binary* akhir.
 
-## Apa itu C ABI?
+Bahasa pemrograman umumnya memiliki ABI internal tersendiri. Sebagai contoh, C++ memakai *name mangling* (dengan skema berbeda antara GCC, Clang, dan MSVC), sementara ABI *default* Rust tidak dijamin stabil antarversi kompiler. Hal tersebut membuat ABI spesifik bahasa tidak cocok dijadikan antarmuka universal lintas bahasa.
 
-Ketika kode yang dikompilasi secara terpisah memanggil sebuah fungsi, kedua sisi harus menyepakati serangkaian aturan:
+### Mengapa Memilih C ABI Spesifik Platform?
+- **Didukung sistem operasi:** Pustaka sistem mengekspos antarmuka C sehingga dukungan C ABI sangat luas di berbagai platform.
+- **Stabil:** Mengubah C ABI platform dapat merusak program dan *library* yang sudah terkompilasi, sehingga jarang sekali diubah.
+- **Dukungan lintas bahasa:** C++ dan Rust memiliki `extern "C"`, CPython mengekspos C API, sedangkan Mojo menyediakan efek `abi(.c)` beserta dekorator `@export`.
 
-- Register mana yang menyimpan argumen
-- Ke mana nilai kembalian dikirim
-- Bagaimana tipe data ditata di memori
-- Bagaimana nama fungsi muncul di *binary* akhir
+Perlu dicatat bahwa tidak ada satu C ABI tunggal yang berlaku universal; setiap platform mempunyai konvensinya sendiri (misalnya System V AMD64 ABI pada Linux x86-64 dan varian AAPCS64 pada platform ARM 64-bit). Agar perbedaan ukuran tipe seperti `long` di C tidak perlu ditangani manual, modul `std.ffi` di Mojo menyediakan alias seperti `c_long` yang otomatis menyesuaikan platform target.
 
-Aturan-aturan ini merupakan bagian dari *application binary interface* (ABI). Kode yang dikompilasi dari bahasa berbeda hanya bisa saling memanggil jika kedua sisi mengikuti konvensi ABI yang kompatibel.
+---
 
-Bahasa pemrograman biasanya memakai protokolnya sendiri. Misalnya, kompiler C++ menggunakan *name mangling* untuk menyandikan informasi fungsi ke dalam *symbol names*. GCC, Clang, dan MSVC memakai skema yang tidak selalu kompatibel satu sama lain. ABI *default* Rust juga tidak dijamin stabil antarversi kompiler. Semua ini tidak bisa menjadi antarmuka universal lintas bahasa.
+## Attributes
 
-### Platform
+Berikut adalah elemen-elemen utama dan aturan pendukung yang membuat interoperabilitas Mojo melalui C ABI berjalan:
 
-Memakai C ABI spesifik *platform*—alih-alih ABI spesifik bahasa—menjadi pilihan umum karena beberapa alasan:
+| Komponen / Atribut | Peran / Deskripsi | Catatan |
+| :--- | :--- | :--- |
+| **`@export("nama")`** | Mengekspos fungsi Mojo ke luar menggunakan nama simbol C yang ditentukan (contoh: `"add"`). | Memungkinkan kode eksternal memanggil fungsi tanpa *wrapper*. |
+| **`abi(.c)`** | Mengatur fungsi Mojo agar memakai konvensi pemanggilan C pada platform target. | Wajib digunakan saat berinteroperasi lewat C ABI. |
+| **`std.ffi` (mis. `c_long`)** | Menyediakan alias tipe yang otomatis menyesuaikan ukuran tipe C di platform target. | Menghindari ketidaksesuaian ukuran tipe antar-OS/arsitektur. |
+| **Representasi Data C ABI** | Hanya mencakup angka, *pointer*, *pointer* fungsi, dan *struct* ber-*layout* kompatibel C. | Detail lengkap tersedia di halaman **C-compatible data types**. |
 
-- **Didukung sistem operasi.** *Library* sistem mengekspos antarmuka C, membuat C ABI didukung secara luas di berbagai platform.
-- **Stabil.** Mengubah C ABI sebuah platform dapat merusak program dan *library* terkompilasi yang sudah ada, sehingga platform jarang mengubahnya.
-- **Hampir semua bahasa mendukungnya.** C++ dan Rust menyediakan `extern "C"`, interpreter standar Python mengekspos C API, dan Mojo menyediakan efek `abi(.c)` serta dekorator `@export`.
+---
 
-Tidak ada satu C ABI universal tunggal. Tiap platform mendefinisikan konvensinya sendiri. Misalnya, x86-64 Linux umumnya mengikuti System V AMD64 ABI, sementara platform ARM 64-bit mengikuti varian standar AAPCS64, termasuk konvensi spesifik platform Apple. Interoperabilitas bekerja karena kompiler yang menargetkan platform sama mengikuti aturan yang kompatibel. Kompiler menangani sebagian besar perbedaan platform, tetapi beberapa tetap memengaruhi kode Anda. Misalnya, ukuran tipe `long` di C bergantung pada target platform. Modul `std.ffi` di Mojo menyediakan alias seperti `c_long` yang menyesuaikan tipe C pada platform target, sehingga Anda tidak perlu menangani perbedaan tersebut secara manual.
+## Examples
 
-### Representasi data
+Berikut adalah contoh lengkap membangun *shared library* di Mojo dan memanggilnya langsung dari program C tanpa lapisan *wrapper*:
 
-C ABI mendukung sejumlah kecil representasi data: angka, *pointer*, *pointer* fungsi, dan *struct* dengan *layout* yang kompatibel dengan C. C ABI tidak mendefinisikan kepemilikan, *lifetime*, atau penanganan *error*, sehingga kedua sisi harus menyepakati siapa yang membebaskan memori, berapa lama *pointer* tetap valid, dan bagaimana kegagalan dilaporkan. Untuk daftar lengkap alias tipe `std.ffi`, lihat **C-compatible data types**.
-
-## Contoh: Memanggil Mojo dari C
-
-Contoh ini membangun *library* Mojo dan memanggil salah satu fungsinya dari C, tanpa lapisan *wrapper* atau *binding*. Ini mendemonstrasikan kasus penggunaan umum: menulis kode kritis performa di Mojo dan memanggilnya dari aplikasi yang sudah ada dalam C, C++, Rust, atau Python.
-
-Tiga bagian membuat ini bekerja:
-
-- `@export("add")` me-*export* fungsi dengan nama simbol C `add`.
-- `abi(.c)` memakai konvensi pemanggilan C pada platform.
-- `c_long` menyesuaikan tipe `long` milik C pada target platform.
-
-Fungsinya menjumlahkan dua angka, menjaga fokus pada pemanggilan Mojo dari bahasa lain:
-
-`mylib.mojo`
-
+### 1. Kode Library Mojo (`mylib.mojo`)
 ```mojo
 from std.ffi import c_long  # 64-bit di macOS dan Linux
 
@@ -61,10 +51,7 @@ def add(x: c_long, y: c_long) abi(.c) -> c_long:
     return x + y
 ```
 
-Program C dapat memanggil fungsi `add()` Mojo yang di-*export*:
-
-`main.c`
-
+### 2. Kode Pemanggil di C (`main.c`)
 ```c
 #include <stdio.h>
 extern long add(long a, long b);
@@ -74,27 +61,53 @@ int main(void) {
 }
 ```
 
-*Build* dan jalankan di Linux:
-
+### 3. Build dan Jalankan di Linux
 ```bash
 mojo build mylib.mojo --emit shared-lib -o libmylib.so
 cc main.c -o main -L. -lmylib -Wl,-rpath,'$ORIGIN'
 ./main
+# Output: sum = 108
 ```
 
-Di macOS:
-
+### 4. Build dan Jalankan di macOS
 ```bash
 mojo build mylib.mojo --emit shared-lib -o libmylib.dylib
 install_name_tool -id @rpath/libmylib.dylib libmylib.dylib
 cc main.c -o main -L. -lmylib -Wl,-rpath,@loader_path
 ./main
+# Output: sum = 108
 ```
 
-Keduanya mencetak:
+---
 
-```text
-sum = 108
-```
+## Security and Privacy
 
-C memanggil fungsi Mojo sama seperti fungsi C lainnya. Kode pemanggil tidak perlu tahu bahwa fungsi tersebut ditulis di Mojo. Bahasa lain yang mendukung C ABI—termasuk C++, Rust, dan Python lewat `ctypes`—dapat memanggil *library* yang sama.
+- **Tanggung Jawab Kepemilikan dan Lifetime:** Karena C ABI tidak mendefinisikan aturan kepemilikan memori (*ownership*), masa hidup (*lifetime*), maupun penanganan *error*, kedua sisi bahasa wajib menyepakati secara tegas siapa yang membebaskan memori, berapa lama *pointer* tetap valid, serta bagaimana kegagalan dilaporkan agar tidak memicu *undefined behavior* atau kebocoran memori.
+
+---
+
+## Technical Summary
+
+- Pemanggilan lintas bahasa bekerja karena kompiler yang menargetkan platform yang sama mengikuti aturan ABI yang selaras.
+- Kode C pemanggil tidak memerlukan informasi bahwa *library* tersebut ditulis di Mojo; bagi pemanggil, fungsi tersebut tampak dan berperilaku identik seperti fungsi C standar lainnya.
+
+---
+
+## Specifications
+
+- **Konvensi Platform:** System V AMD64 ABI untuk Linux x86-64 dan varian standar AAPCS64 (termasuk konvensi spesifik Apple) untuk platform ARM 64-bit.
+- **Tipe Data yang Didukung:** Terbatas pada angka, *pointer*, *pointer* fungsi, dan *struct* dengan *layout* yang kompatibel dengan C.
+- **Output Kompilasi:** Menggunakan opsi `--emit shared-lib` pada perintah `mojo build` untuk menghasilkan *shared library* (`.so` di Linux atau `.dylib` di macOS).
+
+---
+
+## Compatibility
+
+- **Bahasa Pemrograman:** Kompatibel dengan bahasa apa pun yang mendukung C ABI, termasuk C, C++ (`extern "C"`), Rust (`extern "C"`), serta Python (melalui `ctypes` atau C API CPython).
+- **Platform:** Mendukung Linux dan macOS (dengan penyesuaian *linker flag* `-rpath` menggunakan `'$ORIGIN'` di Linux dan `@loader_path` / `install_name_tool` di macOS).
+
+---
+
+## References
+
+https://mojolang.org/docs/manual/interop/interoperability/

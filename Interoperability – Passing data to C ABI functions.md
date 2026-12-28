@@ -1,15 +1,43 @@
-# Meneruskan data ke fungsi C ABI (Passing data to C ABI functions)
+# Meneruskan Data ke Fungsi C ABI (Passing Data to C ABI Functions)
 
-Contoh-contoh ini memanggil fungsi dari *C standard library*, sehingga dapat dijalankan tanpa langkah *build* tambahan. Fungsi di *library* Anda sendiri mengikuti aturan yang sama. **C-compatible data types** menjelaskan tipe-tipe serta aturan kepemilikan yang menjadi dasar contoh-contoh ini.
+## General
 
-Setiap contoh memanggil `external_call["name", ReturnType](arguments)`. Parameternya menyebutkan nama fungsi C dan tipe kembaliannya. Mojo menginferensikan tipe argumen dari nilai yang Anda teruskan, jadi teruskan nilai dengan tipe C yang diharapkan fungsi—misalnya `c_int(17)` untuk `int`, bukan `17` polos yang diperlakukan Mojo sebagai `Int`, bukan `c_int`. Komentar di atas tiap pemanggilan menunjukkan prototipe C yang sesuai.
+Contoh-contoh pada halaman ini memanggil langsung fungsi dari *C standard library* sehingga dapat dijalankan tanpa konfigurasi *build* tambahan. Aturan yang sama berlaku untuk fungsi di dalam pustaka C buatan Anda sendiri. Landasan mengenai tipe dan aturan kepemilikan memori dibahas lebih lanjut pada halaman **C-compatible data types**.
 
-## Argumen out ala C (C-style out arguments)
+Setiap pemanggilan memakai sintaks `external_call["name", ReturnType](arguments)` dengan menyebutkan nama fungsi C dan tipe nilai kembaliannya. Karena Mojo menginferensikan tipe argumen dari nilai yang dikirim, pastikan Anda meneruskan tipe C yang tepat—misalnya `c_int(17)` untuk `int`, bukan angka `17` biasa yang dianggap Mojo sebagai `Int` (64-bit).
 
-Argumen *out* "ala C" adalah hasil yang ditulis melalui sebuah argumen. Pola lama ini—yang bahkan lebih tua dari C itu sendiri—memungkinkan prosedur atau fungsi mengembalikan hasil, sering kali dalam bentuk *flag* keberhasilan dan datanya. Di C, argumen tersebut adalah *pointer* ke variabel milik pemanggil.
+### Pola Umum Pengiriman Data ke C
+- **Argumen *out* ala C:** Fungsi C sering mengembalikan data tambahan dengan menulis ke *pointer* milik pemanggil (contohnya `frexp()` yang mengembalikan *mantissa* sekaligus menulis eksponen ke *pointer*). Arahkan argumen *out* ke `var` lokal atau argumen `mut`, bukan ke argumen *immutable*.
+- **Structs:** *Struct* dapat dikembalikan secara nilai (*by value*) seperti `div()` atau diteruskan lewat *pointer* seperti `clock_gettime()` yang mengisi `timespec`.
+- **Opaque Handles:** Pustaka C sering memberikan *handle* seperti `FILE*` dari `fopen()`. *Handle* ini sepenuhnya dimiliki pustaka C, tidak dilacak Mojo, dan wajib ditutup sekali memakai fungsi milik pustaka tersebut (`fclose()`).
+- **Memori C (`malloc`/`free`):** Saat API C menuntut memori dari *allocator* C, bungkus hasil `malloc()` dalam `Optional` dengan *origin* tak terlacak, akses melalui `Span`, lalu bebaskan dengan `free()`. Pola *context manager* (blok `with` lewat `__enter__()` dan `__exit__()`) dapat dimanfaatkan untuk memastikan memori otomatis dibebaskan walau terjadi *error*.
+- **Buffer & Strings:** Perhatikan apakah fungsi menghitung jumlah elemen atau *byte* (misalnya `getentropy()` menghitung *byte*). Untuk *string* lingkungan seperti `putenv()`/`getenv()`, pahami perbedaan kepemilikan antara Mojo, *environment*, dan alokasi `malloc()` dari `strdup()`. Untuk fungsi yang menulis *string* ke *buffer* seperti `gethostname()`, isi *array* dengan nol dan kirim panjang `len(name) - 1` agar *byte* nol penutup selalu terjaga.
+- **Callbacks:** Fungsi pembanding untuk `bsearch()` wajib memakai `abi(.c)`, mengembalikan `-1`, `0`, atau `1` (hindari pengurangan langsung guna mencegah *overflow*), dan bekerja pada *array* terurut.
+- **Errors:** C melaporkan kegagalan lewat nilai kembalian, *null pointer*, atau `errno` (bukan *exception*). Periksa nilai kembalian terlebih dahulu, lalu baca `get_errno()` dari `std.ffi` sebelum memanggil fungsi lain.
 
-`frexp()` milik C memecah angka menjadi *mantissa* (yang dikembalikan) dan eksponen (yang ditulis melalui *pointer*):
+---
 
+## Attributes
+
+Berikut adalah tabel ringkasan pola tipe data, fungsi C terkait, dan aturan kepemilikan memorinya:
+
+| Pola Data | Contoh Fungsi C | Pemilik Memori | Aturan Utama |
+| :--- | :--- | :--- | :--- |
+| **Argumen *out*** | `frexp()` | Mojo (`var` / `mut`) | Jangan arahkan ke argumen *immutable* (*undefined behavior* saat C menulis). |
+| **Struct (*by value* / *pointer*)** | `div()`, `clock_gettime()` | Mojo | `div()` memakai *trait* `RegisterPassable`; *pointer* *struct* bekerja seperti argumen *out*. |
+| **Opaque Handle** | `fopen()`, `fgets()`, `fclose()` | Pustaka C | Bungkus dalam `Optional[MutOpaquePointer[MutUnsafeUntrackedOrigin]]`; tutup sekali dengan `fclose()`. |
+| **Memori Alokasi C** | `malloc()`, `free()` | C (*untracked*) | Cek *null* via `Optional`, bungkus ke `Span`, bebaskan sekali dengan `free()` atau blok `with`. |
+| **Buffer & String** | `getentropy()`, `putenv()`, `getenv()`, `gethostname()` | Mojo / C / `malloc()` | `putenv()` butuh salinan `strdup()` (jangan di-`free()`); `getenv()` harus segera disalin ke `String` Mojo. |
+| **Callback** | `bsearch()` | Mojo | Wajib memakai `abi(.c)`; kembalikan `-1`, `0`, atau `1` (bukan hasil pengurangan). |
+| **Error Handling** | `fopen()`, `clock_gettime()` | *Thread-local* (`errno`) | Cek nilai kembalian dulu, lalu baca `get_errno()` segera sebelum pemanggilan lain. |
+
+---
+
+## Examples
+
+Berikut adalah 5 contoh kode lengkap penerapan pengiriman data ke fungsi C ABI dari Mojo:
+
+### 1. Argumen *out* ala C (`frexp`)
 ```mojo
 from std.ffi import external_call, c_double, c_int
 
@@ -22,12 +50,7 @@ def main():
     print(mantissa, exponent)  # 0.75 4
 ```
 
-Arahkan argumen *out* ala C ke `var` lokal atau argumen `mut`. *Pointer* ke argumen fungsi yang *immutable* memberikan memori ke C yang diperlakukan Mojo sebagai *read-only*. Pemanggilan tetap terkompilasi, dan penulisan melalui *pointer* tersebut adalah *undefined behavior*.
-
-## Structs
-
-`div()` milik C mengembalikan *struct* secara nilai (*by value*):
-
+### 2. Mengembalikan Struct *by value* (`div`)
 ```mojo
 from std.ffi import external_call, c_int
 
@@ -41,85 +64,7 @@ def main():
     print(r.quot, r.rem)  # 3 2
 ```
 
-*Struct* yang diteruskan lewat *pointer* bekerja seperti argumen *out* ala C lainnya. `clock_gettime()` mengisi `timespec` yang dimiliki kode Anda:
-
-```mojo
-from std.ffi import external_call, c_int, c_long
-
-comptime CLOCK_REALTIME = c_int(0)
-
-@fieldwise_init
-struct Timespec:
-    var tv_sec: Int64  # time_t
-    var tv_nsec: c_long
-
-def main():
-    var now = Timespec(tv_sec=0, tv_nsec=0)
-    # int clock_gettime(clockid_t clock, struct timespec *tp);
-    _ = external_call["clock_gettime", c_int](CLOCK_REALTIME, Pointer(to=now))
-    print(now.tv_sec, now.tv_nsec)
-```
-
-## Opaque handles
-
-`fopen()` mengembalikan *handle* `FILE*`. Contoh ini membaca satu baris lalu menutup file:
-
-```mojo
-from std.ffi import external_call, c_char, c_int, CStringSpan
-from std.memory import MutOpaquePointer
-
-comptime FILE = Optional[MutOpaquePointer[MutUnsafeUntrackedOrigin]]
-
-def main() raises:
-    # FILE *fopen(const char *path, const char *mode);
-    var file = external_call["fopen", FILE](
-        "/etc/hosts".as_c_string_span(), "r".as_c_string_span()
-    )
-    guard file else:
-        return
-    var line = Array[c_char, 256](fill=0)
-    # char *fgets(char *buf, int size, FILE *stream);
-    _ = external_call[
-        "fgets", Optional[Pointer[c_char, MutUnsafeUntrackedOrigin]]
-    ](line.unsafe_ptr(), c_int(len(line)), file)
-    var text = CStringSpan(unsafe_from_ptr=line.unsafe_ptr())
-    print(String(from_utf8=text.as_bytes()), end="")
-    # int fclose(FILE *stream);
-    _ = external_call["fclose", c_int](file)
-```
-
-*Handle* tersebut milik *library* C. Tutup sekali dengan fungsi milik *library* itu sendiri, dan jangan gunakan setelahnya. Mojo tidak melacaknya, sehingga Mojo tidak bisa menutupnya untuk Anda.
-
-*Standard library* juga memanggil `fclose()`, dan mendeklarasikan *handle*-nya dengan cara yang sama seperti `FILE` di sini. Deklarasikan setiap fungsi C dengan satu cara di dalam satu program. Saat memanggil fungsi C yang juga dipakai *standard library*, samakan tipe Mojo-nya dengan *standard library*. Beberapa deklarasi yang saling bertentangan gagal di-*build* dengan *error* `conflicting-signature`. Penyamaran ini tidak berlaku untuk `free()`, seperti dijelaskan pada **Memori C**.
-
-## Memori C
-
-Beberapa API C membutuhkan memori dari *allocator* C, misalnya ketika *library* membebaskan memori itu sendiri di kemudian hari. `malloc()` mengembalikan *null* saat gagal, jadi deklarasikan hasilnya sebagai `Optional`. Memorinya milik C, sehingga *origin*-nya *untracked*:
-
-```mojo
-from std.ffi import external_call, c_size_t
-
-def main():
-    comptime SIZE = 64
-    # void *malloc(size_t size);
-    var block = external_call[
-        "malloc", Optional[Pointer[UInt8, MutUnsafeUntrackedOrigin]]
-    ](c_size_t(SIZE))
-    guard case .some(ptr) = block else:
-        return
-    var bytes = Span(unsafe_ptr=ptr, length=SIZE)
-    bytes[0] = 42
-    print(bytes[0])  # 42
-    # void free(void *ptr);
-    external_call["free", NoneType](ptr)
-```
-
-Mojo tidak membebaskan memori ini. Bebaskan sekali dengan `free()`, kecuali jika Anda menyerahkannya ke *library* C yang membebaskannya. Bungkus *pointer* dalam `Span` dengan ukuran yang diminta, lalu baca dan tulis melalui *span* tersebut.
-
-*Standard library* mendeklarasikan `free()` secara berbeda. Program yang memanggil `free()` lewat `external_call` gagal di-*build* jika juga memakai `input()` atau `subprocess.run()`.
-
-Blok `with` dapat membebaskan memori untuk Anda. *Struct* mengalokasikan di inisialisasinya, dan `__exit__()` memanggil `free()` saat blok berakhir, bahkan ketika blok memicu *error*:
-
+### 3. Mengelola Memori C secara Aman dengan Blok `with` (`CBuffer`)
 ```mojo
 from std.ffi import external_call, c_size_t
 
@@ -148,82 +93,7 @@ def main() raises:
         print(buf[0])  # 42
 ```
 
-Pola yang sama bisa menutup *handle* `FILE*` dengan `fclose()`. Jangan menyimpan salinan `buf` setelah blok berakhir: salinannya memang masih berupa `Span` yang valid, tetapi memori di baliknya sudah hilang.
-
-## Buffer
-
-Periksa apakah fungsi menghitung elemen atau *byte*. `getentropy()` mengisi *buffer* dengan *byte* acak, dan argumen panjangnya menghitung *byte*:
-
-```mojo
-from std.ffi import external_call, c_int, c_size_t
-
-def main():
-    var key = Array[UInt8, 16](fill=0)
-    # int getentropy(void *buf, size_t len);
-    var status = external_call["getentropy", c_int](
-        key.unsafe_ptr(), c_size_t(len(key))
-    )
-    print(status, key[0], key[15])  # 0, lalu dua byte acak
-```
-
-*Buffer* tersebut milik Mojo. C menulis ke dalamnya selama pemanggilan dan tidak menyimpan apa pun setelahnya.
-
-## Strings
-
-Program sering mengonfigurasi *library* C melalui *environment* sebelum *library* dimulai. Satu tugas itu memperlihatkan tiga pemilik berbeda: Mojo, *environment*, dan memori dari `malloc()`:
-
-```mojo
-from std.ffi import external_call, c_char, c_int, CStringSpan
-
-def main() raises:
-    var setting = String("OMP_NUM_THREADS=4")
-    # char *strdup(const char *s);
-    var copy = external_call[
-        "strdup", Optional[Pointer[c_char, MutUnsafeUntrackedOrigin]]
-    ](setting.as_c_string_span())
-    if not copy:
-        return
-    # int putenv(char *string);
-    _ = external_call["putenv", c_int](copy)
-    # char *getenv(const char *name);
-    var value = external_call[
-        "getenv", Optional[Pointer[c_char, ImmUnsafeUntrackedOrigin]]
-    ]("OMP_NUM_THREADS".as_c_string_span())
-    if value:
-        var text = CStringSpan(unsafe_from_ptr=value.value())
-        print(String(from_utf8=text.as_bytes()))  # 4
-```
-
-`putenv()` menyimpan *pointer* yang Anda teruskan. *Span* dari `setting` akan menunjuk ke memori yang sudah dibebaskan begitu Mojo menghancurkan `setting`, sehingga contoh ini memberi C salinannya sendiri. `strdup()` membuat salinan itu di memori dari `malloc()`. *Environment* menyimpan salinan tersebut selama umur proses, jadi jangan bebaskan.
-
-`getenv()` mengembalikan *pointer* ke dalam *environment*, yang dimiliki C dan dapat berubah nanti. Salin nilainya ke `String` Mojo segera, dan jangan pernah membebaskannya.
-
-Terkadang fungsi C mengembalikan memori `malloc()` yang tidak disimpannya, seperti salinan `strdup()` yang hanya Anda baca. Bebaskan memori itu dengan `free()` setelah selesai.
-
-Fungsi C lain menulis *string* ke *buffer* yang Anda miliki. `gethostname()` menyalin nama mesin ke `Array` Mojo:
-
-```mojo
-from std.ffi import external_call, c_char, c_int, c_size_t, CStringSpan
-
-def main() raises:
-    var name = Array[c_char, 256](fill=0)
-    # int gethostname(char *name, size_t len);
-    var status = external_call["gethostname", c_int](
-        name.unsafe_ptr(), c_size_t(len(name) - 1)
-    )
-    if status == 0:
-        var text = CStringSpan(unsafe_from_ptr=name.unsafe_ptr())
-        print(String(from_utf8=text.as_bytes()))
-```
-
-Nama yang tidak muat bisa terpotong atau membuat pemanggilan gagal, tergantung platform. Salinan yang terpotong bisa kehilangan *byte* nol penutup. Contoh ini mengisi *array* dengan nol dan meneruskan satu *byte* lebih sedikit dari ukurannya, sehingga *byte* terakhir selalu nol.
-
-Beberapa fungsi juga mengembalikan *pointer* ke dalam *buffer* Anda, seperti `getcwd()`. Deklarasikan hasil tersebut dengan *origin* milik *buffer* Anda, misalnya `Optional[Pointer[c_char, origin_of(buf)]]`, agar Mojo menjaga *buffer* tetap hidup saat Anda memakai hasilnya.
-
-## Callbacks
-
-`bsearch()` milik C memanggil fungsi perbandingan saat mencari di *array* terurut. Contoh ini memeriksa nomor *port* terhadap tabel *port* yang umum dikenal:
-
+### 4. Menggunakan Callback Perbandingan (`bsearch`)
 ```mojo
 from std.ffi import external_call, c_int, c_size_t
 from std.memory import ImmOpaquePointer
@@ -240,8 +110,6 @@ def compare_ports(
 def main():
     var well_known: List[UInt16] = [22, 25, 53, 80, 123, 143, 443, 993]
     var port = UInt16(443)
-    # void *bsearch(const void *key, const void *base, size_t count,
-    #               size_t size, int (*compare)(const void *, const void *));
     var found = external_call[
         "bsearch", Optional[Pointer[UInt16, ImmUnsafeUntrackedOrigin]]
     ](
@@ -254,37 +122,7 @@ def main():
     print(port, "is well known" if found else "isn't well known")
 ```
 
-`bsearch()` mengembalikan *null* saat tidak menemukan apa pun, sehingga hasilnya adalah *pointer* `Optional`. Fungsi ini juga mensyaratkan *array* yang terurut; mencari di *array* yang tidak terurut adalah *undefined behavior* dan tidak melaporkan *error*.
-
-`bsearch()` memanggil fungsi perbandingan hanya saat `bsearch()` itu sendiri berjalan. Fungsi C lain menyimpan *callback* lalu memanggilnya nanti, seperti *completion handler* atau fungsi yang didaftarkan dengan `atexit()`. Semua yang dibaca *callback* tersimpan—termasuk konteksnya—harus tetap hidup hingga pemanggilan terakhirnya.
-
-Fungsi perbandingan membandingkan nilainya dan mengembalikan `-1`, `0`, atau `1`. Jangan mengembalikan `wanted - entry` (jalan pintas umum di C), karena pengurangan dapat mengalami *overflow* untuk tipe *integer* lebar dan mengembalikan tanda yang salah, sehingga pencarian meleset tanpa *error*.
-
-Untuk contoh lengkap yang mengurutkan dengan `qsort()`, lihat **Lambdas and FFI interop**.
-
-## Errors
-
-C melaporkan *error* melalui nilai kembalian, *null pointer*, dan argumen *out* ala C—bukan lewat *exception*. Banyak fungsi *library* C juga mengatur `errno`, yaitu kode *error* yang disimpan terpisah untuk tiap *thread*. Baca dengan `get_errno()` dari `std.ffi` tepat setelah pemanggilan gagal, sebelum pemanggilan lain mengubahnya:
-
-```mojo
-from std.ffi import external_call, get_errno
-from std.memory import MutOpaquePointer
-
-comptime FILE = Optional[MutOpaquePointer[MutUnsafeUntrackedOrigin]]
-
-def main():
-    # FILE *fopen(const char *path, const char *mode);
-    var file = external_call["fopen", FILE](
-        "/no/such/file".as_c_string_span(), "r".as_c_string_span()
-    )
-    if not file:
-        print("fopen failed:", get_errno())  # No such file or directory
-```
-
-Periksa nilai kembalian terlebih dahulu. `errno` baru bermakna setelah pemanggilan melaporkan kegagalan; pemanggilan yang berhasil bisa membiarkan nilai lama tetap ada.
-
-Agar sisa kode Mojo Anda menangani kegagalan C sebagai *error*, periksa hasilnya di dalam *wrapper* kecil lalu *raise*:
-
+### 5. Membungkus Error C dan `errno` menjadi Exception Mojo (`clock_nanos`)
 ```mojo
 from std.ffi import external_call, c_int, c_long, get_errno
 
@@ -297,7 +135,6 @@ struct Timespec:
 
 def clock_nanos(clock: c_int) raises -> Int64:
     var now = Timespec(tv_sec=0, tv_nsec=0)
-    # int clock_gettime(clockid_t clock, struct timespec *tp);
     if external_call["clock_gettime", c_int](clock, Pointer(to=now)) != 0:
         raise Error("clock_gettime failed: ", get_errno())
     return now.tv_sec * 1_000_000_000 + Int64(now.tv_nsec)
@@ -306,8 +143,39 @@ def main() raises:
     print(clock_nanos(CLOCK_REALTIME))
 ```
 
-*Wrapper* membaca `errno` sebelum melakukan apa pun lagi, sehingga pesannya melaporkan kegagalan yang benar-benar terjadi.
+---
 
-## Periksa deklarasi Anda
+## Security and Privacy
 
-Baik `external_call()` maupun `get_function()` tidak memeriksa deklarasi terhadap fungsi C yang dinamainya. Pastikan setiap deklarasi cocok dengan *header* C-nya: jumlah argumen, tipe tiap argumen, dan tipe kembalian. Pastikan juga tiap *pointer* valid dan tiap *cast* menggambarkan data yang sebenarnya. Ketidakcocokan menghasilkan hasil
+- **Validasi Deklarasi Manual:** Baik `external_call()` maupun `get_function()` tidak memeriksa kecocokan deklarasi terhadap *header* C aslinya. Pastikan jumlah argumen, tipe, serta *cast* *pointer* benar-benar sesuai untuk mencegah *undefined behavior*.
+- **Keamanan Pointer & Buffer:** Jangan menyimpan salinan `Span` dari `CBuffer` setelah blok `with` selesai karena memorinya telah dibebaskan. Untuk fungsi seperti `gethostname()`, sisakan 1 *byte* untuk terminator nul agar terhindar dari *buffer over-read* saat string terpotong.
+- **Pencegahan Overflow & Array Tak Terurut:** Pada fungsi perbandingan `bsearch()`, mengembalikan `wanted - entry` dapat memicu *integer overflow*. Pastikan pula *array* telah diurutkan sebelumnya.
+- **Keamanan Argumen `out`:** Mengarahkan argumen *out* ke variabel *immutable* tetap terkompilasi namun menyebabkan *undefined behavior* ketika C menulis ke memori tersebut.
+
+---
+
+## Technical Summary
+
+- **Konflik Deklarasi Simbol (`conflicting-signature`):** Deklarasikan setiap fungsi C dengan satu tanda tangan konsisten dalam satu program; samakan tipe Mojo dengan *standard library* jika fungsi tersebut juga dipanggil *standard library* (misalnya `fclose()`).
+- **Pembacaan `errno`:** `errno` bersifat *thread-local* dan hanya bernilai bermakna tepat setelah fungsi melaporkan kegagalan; pemanggilan fungsi yang sukses tidak selalu mereset nilainya.
+- **Pengembalian Pointer ke Buffer Sendiri:** Untuk fungsi seperti `getcwd()`, gunakan *origin* milik *buffer* (`Optional[Pointer[c_char, origin_of(buf)]]`) agar Mojo menjaga *buffer* tetap hidup selama hasil masih dipakai.
+
+---
+
+## Specifications
+
+- **Konflik `free()`:** *Standard library* mendeklarasikan `free()` secara berbeda, sehingga program yang memanggil `free()` melalui `external_call` akan gagal di-*build* apabila juga memakai `input()` atau `subprocess.run()`.
+- **Origin Tak Terlacak:** Memori eksternal (`malloc()`, `fopen()`, `strdup()`, `getenv()`) wajib memakai *untracked origin* seperti `MutUnsafeUntrackedOrigin` atau `ImmUnsafeUntrackedOrigin`.
+
+---
+
+## Compatibility
+
+- **C Standard Library (`libc`):** Seluruh contoh menggunakan fungsi standar C (`frexp`, `div`, `clock_gettime`, `fopen`, `fgets`, `fclose`, `malloc`, `free`, `getentropy`, `strdup`, `putenv`, `getenv`, `gethostname`, `bsearch`) yang langsung tersedia tanpa langkah *build* tambahan.
+- **Catatan Lintas Platform:** Perilaku pemotongan nama panjang pada `gethostname()` bervariasi antarplatform (terpotong atau gagal), sehingga pengisian nol serta pengurangan panjang `len(name) - 1` menjaga kompatibilitas.
+
+---
+
+## References
+
+https://mojolang.org/docs/manual/interop/passing-data-to-c/
